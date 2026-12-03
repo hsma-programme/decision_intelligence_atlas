@@ -12,6 +12,10 @@ format:
   html:
     template-partials:
       - /resources/partials/small/title-block.html
+    include-after-body:
+      - ../resources/scripts/facet-filter.js
+    css:
+      - ../resources/themes/facet-filter.css
 
 listing:
 
@@ -175,6 +179,9 @@ Entries without an icon are general-purpose tools used more widely for analytics
 :::
 
 <br>
+
+::: {#atlas-facets}
+:::
 
 ## <i class="fa-brands fa-python"></i> Python
 

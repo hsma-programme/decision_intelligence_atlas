@@ -2,7 +2,17 @@
 <div class="list grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 350px)); gap: 20px;">
 
     <% for (const item of items) { %>
-      <div class="custom-grid-card border-2 rounded-3" <%= metadataAttrs(item) %>>
+      <%
+        // Values read by resources/scripts/facet-filter.js to filter on several things at once
+        const facetStatus = String(item.status || '').replace(/<[^>]*>/g, '').trim();
+        const facetProjectType = String((item['pub-info'] && item['pub-info']['project-type']) || '');
+        const facetOrigin = [];
+        if (facetProjectType.includes('fa-hospital')) { facetOrigin.push('nhs'); }
+        if (facetProjectType.includes('fa-user-graduate')) { facetOrigin.push('academic'); }
+        if (facetOrigin.length === 0) { facetOrigin.push('general'); }
+        const facetCategories = (item.categories || []).join('|');
+      %>
+      <div class="custom-grid-card border-2 rounded-3" <%= metadataAttrs(item) %> data-facet-status="<%- facetStatus %>" data-facet-origin="<%- facetOrigin.join(' ') %>" data-facet-categories="<%- facetCategories %>">
             <div class="main-card-content">
             <% if(item['image']) { %>
                   <a href="<%- item.path %>">

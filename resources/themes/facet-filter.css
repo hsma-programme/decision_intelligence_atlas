@@ -1,0 +1,275 @@
+/* Styles for resources/scripts/facet-filter.js */
+
+.facet-hidden {
+  display: none !important;
+}
+
+/* The facet panel replaces Quarto's one-category-at-a-time list in the margin */
+.quarto-listing-category-title,
+.quarto-listing-category {
+  display: none !important;
+}
+
+.facet-panel {
+  border: 1px solid var(--bs-border-color, #ccc);
+  border-radius: 0.5rem;
+  padding: 1rem 1.25rem;
+  margin: 1rem 0 2rem 0;
+}
+
+.facet-panel .facet-heading {
+  font-size: 1.25rem;
+  margin: 0 0 0.75rem 0;
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.facet-search {
+  max-width: 28rem;
+  margin-bottom: 0.75rem;
+}
+
+/* ---- groups ---- */
+
+.facet-group {
+  margin: 0 0 0.75rem 0;
+}
+
+.facet-group > summary {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin-bottom: 0.35rem;
+  cursor: pointer;
+}
+
+.facet-chosen {
+  font-weight: normal;
+  font-size: 0.8em;
+  opacity: 0.75;
+  margin-left: 0.5em;
+}
+
+.facet-match-all {
+  display: block;
+  font-size: 0.85rem;
+  margin-bottom: 0.4rem;
+}
+
+.facet-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.facet-option {
+  font-size: 0.85rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--bs-border-color, #aaa);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.facet-option:hover:not(:disabled) {
+  border-color: var(--bs-primary, #2596be);
+}
+
+.facet-option[aria-pressed="true"] {
+  background-color: #2596be;
+  border-color: #2596be;
+  color: #fff;
+}
+
+.facet-option:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.facet-count {
+  opacity: 0.75;
+  font-size: 0.8em;
+}
+
+.facet-count::before { content: "("; }
+.facet-count::after { content: ")"; }
+
+/* ---- date range: two range inputs laid over one track ---- */
+
+.facet-date {
+  max-width: 28rem;
+}
+
+.facet-range {
+  position: relative;
+  height: 1.75rem;
+  margin: 0 8px; /* half a thumb, so the thumbs don't overhang the panel */
+}
+
+.facet-range-track {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 4px;
+  transform: translateY(-50%);
+  border-radius: 2px;
+  background: var(--bs-border-color, #ccc);
+}
+
+.facet-range-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 2px;
+  background: #2596be;
+}
+
+.facet-range input[type="range"] {
+  position: absolute;
+  top: 0;
+  left: -8px;
+  width: calc(100% + 16px);
+  height: 100%;
+  margin: 0;
+  background: none;
+  pointer-events: none; /* only the thumbs take clicks, so both can be reached */
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.facet-range input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  background: transparent;
+}
+
+.facet-range input[type="range"]::-moz-range-track {
+  height: 4px;
+  background: transparent;
+}
+
+.facet-range input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  pointer-events: auto;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  background: #2596be;
+  box-shadow: 0 0 0 1px #2596be;
+  cursor: pointer;
+}
+
+.facet-range input[type="range"]::-moz-range-thumb {
+  pointer-events: auto;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  background: #2596be;
+  box-shadow: 0 0 0 1px #2596be;
+  cursor: pointer;
+}
+
+.facet-range input[type="range"]:focus-visible {
+  outline: none;
+}
+
+.facet-range input[type="range"]:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px rgba(37, 150, 190, 0.5);
+}
+
+.facet-range input[type="range"]:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 3px rgba(37, 150, 190, 0.5);
+}
+
+.facet-range-ends {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.75rem;
+  opacity: 0.75;
+  margin-bottom: 0.4rem;
+}
+
+.facet-date-boxes {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.facet-date-boxes label {
+  flex: 1;
+  font-size: 0.8rem;
+}
+
+.facet-date-boxes label span {
+  display: block;
+  margin-bottom: 0.15rem;
+}
+
+/* ---- footer ---- */
+
+.facet-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-top: 0.5rem;
+  font-size: 0.9rem;
+}
+
+.facet-clear {
+  font-size: 0.85rem;
+  padding: 0.2rem 0.75rem;
+  border-radius: 0.25rem;
+  border: 1px solid var(--bs-border-color, #aaa);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.facet-no-matches {
+  margin: 0.75rem 0 0 0;
+  font-weight: 600;
+}
+
+.facet-no-matches[hidden],
+.facet-clear[hidden] {
+  display: none;
+}
+
+/* ---- in the right-hand sidebar: narrower, so tighten everything ---- */
+
+.facet-panel.facet-panel-sidebar {
+  margin: 0 0 1.5rem 0;
+  padding: 0.75rem;
+  font-size: 0.85rem;
+}
+
+.facet-panel-sidebar .facet-heading {
+  font-size: 1rem;
+}
+
+.facet-panel-sidebar .facet-search,
+.facet-panel-sidebar .facet-date {
+  max-width: none;
+}
+
+.facet-panel-sidebar .facet-group > summary {
+  font-size: 0.85rem;
+}
+
+.facet-panel-sidebar .facet-options {
+  gap: 0.3rem;
+}
+
+.facet-panel-sidebar .facet-option {
+  font-size: 0.78rem;
+  padding: 0.1rem 0.5rem;
+}
+
+.facet-panel-sidebar .facet-date-boxes {
+  flex-direction: column;
+  gap: 0.3rem;
+}
