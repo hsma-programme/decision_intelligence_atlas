@@ -1,0 +1,1230 @@
+---
+title: "Code tour: combined filters on the Packages, Projects & Tools page"
+date: 2026-12-03
+format:
+  html:
+    embed-resources: true
+    toc: true
+    code-annotations: below
+    include-in-header:
+      text: |
+        <style>
+        div.sourceCode code > span:is(.kompreni-added, .kompreni-removed, .kompreni-changed) { display: inline-block; min-width: 100%; }
+        div.sourceCode code > span.kompreni-added { background: rgba(46,160,67,.18); }
+        div.sourceCode code > span.kompreni-removed { background: rgba(248,81,73,.18); }
+        div.sourceCode code > span.kompreni-changed { background: rgba(214,162,28,.24); }
+        div.sourceCode code > span:is(.kompreni-added, .kompreni-removed, .kompreni-changed)::after { position: absolute; left: 3em; top: 0; width: 1em; text-align: center; font-weight: bold; }
+        div.sourceCode code > span.kompreni-added::after { content: "+"; color: #2ea043; }
+        div.sourceCode code > span.kompreni-removed::after { content: "−"; color: #e5534b; }
+        div.sourceCode code > span.kompreni-changed::after { content: "~"; color: #c69026; }
+        </style>
+        <script>
+        document.addEventListener("DOMContentLoaded", () => {
+          for (const div of document.querySelectorAll("div.sourceCode:is([data-added], [data-removed], [data-changed])")) {
+            const kinds = {};
+            for (const kind of ["added", "removed", "changed"]) {
+              for (const part of (div.dataset[kind] || "").split(",").filter(p => p.trim())) {
+                const [a, b] = part.split("-").map(Number);
+                for (let n = a; n <= (b || a); n++) kinds[n] = kind;
+              }
+            }
+            for (const span of div.querySelectorAll("code > span[id]")) {
+              const kind = kinds[Number(span.id.split("-").pop())];
+              if (kind) span.classList.add("kompreni-" + kind);
+            }
+          }
+        });
+        </script>
+kompreni:
+  schema: 1
+  kind: walkthrough
+  summary: "Line-by-line tour of the filter panel added to the Packages, Projects & Tools page: section, status, maker, category, last-updated date range and free-text search, combined in the browser with no server."
+  source: session
+  base: 06fb5190b50d03520a77bca3cf3ba05873742988
+  tip: baf328b67e5ed7fe97ead19ddb89fcd80f5ce9fb
+  dirty: false
+  branch: EXPERIMENT-facet-filter-prototype
+  commits: [baf328b67e5ed7fe97ead19ddb89fcd80f5ce9fb]
+  files: [packages_projects_tools/index.qmd, packages_projects_tools/listing.ejs, resources/scripts/facet-filter.js, resources/themes/facet-filter.css]
+  blobs: {packages_projects_tools/index.qmd: da44e812cfcb456d464b6ded90bab068586c7407, packages_projects_tools/listing.ejs: e490e8c1a7f935d00b99d15073c2b2fdebaf599c, resources/scripts/facet-filter.js: 6068d9563f419ec3fd111e48d6ff6727b83f1486, resources/themes/facet-filter.css: 676a56f834fa3aa585b6e7ea455e0f41269beb94}
+  level: intermediate
+  depth: deep
+  code: all
+  tests: "headless Chrome check script (not in the repo): 18 of 18 cases passed; node --check: syntax OK"
+  lessons:
+    - {kind: gotcha, topic: "Quarto 1.11 site search", summary: "Quarto's site search reads ?q= from the page address and deletes it before other scripts run, so a page script needs its own parameter name."}
+    - {kind: gotcha, topic: "Quarto 1.11 listing templates", summary: "In Quarto's listing templates <%- escapes HTML and <%= outputs it raw, the opposite of standard EJS."}
+    - {kind: gotcha, topic: "Quarto 1.11 links", summary: "Quarto rewrites links ending in index.html to end in / once the page loads, while search.json keeps index.html, so compare page paths only after normalising both."}
+    - {kind: pattern, topic: "faceted search", summary: "Count each filter option by re-running the match with that option swapped in and every other filter kept, which gives live counts and lets empty options be disabled."}
+    - {kind: technique, topic: "dual-handle range slider", summary: "Two native range inputs stacked on one track, with pointer-events off on the inputs and on for their thumbs, make a keyboard-accessible two-handle slider without a library."}
+  related: [kompreni/walkthroughs/2026-12-03-combined-filters-tools-page.qmd]
+  snapshot: {tree: fc462a075cf3c445c19a541504daf048053ebc66, head: 06fb5190b50d03520a77bca3cf3ba05873742988}
+---
+
+## Overview {#sec-overview}
+
+The Packages, Projects & Tools page now has a filter panel in its right-hand sidebar. Readers can combine section, status, who made the tool, category, a date range for when the Atlas entry was last updated, and free-text search. It all runs in the browser, so the site stays static and free to host. This document tours all the code that does it, line by line.
+
+::: {.callout-note title="At a glance"}
+- **Scope**: commit `baf328b` on branch `EXPERIMENT-facet-filter-prototype`, on top of `06fb519`.
+- **Files**: `resources/scripts/facet-filter.js` (new), `resources/themes/facet-filter.css` (new), `packages_projects_tools/listing.ejs`, `packages_projects_tools/index.qmd`.
+- **Level**: intermediate. **Form**: a code tour of every substantive changed line, apart from the purely cosmetic CSS listed in @sec-scope.
+- **After reading** you should be able to change any part of the filter, add a new filter field, and know which Quarto behaviours it relies on.
+- **Earlier walkthroughs**: [the same change with key excerpts only](2026-12-03-combined-filters-tools-page.qmd).
+:::
+
+## The problem {#sec-problem}
+
+The Atlas is hosted at no cost as a static Quarto site, and a database-backed version that still publishes static pages is being considered *(stated)*. The open question was whether readers could apply several filters at once without a server *(stated)*. On the page as it was, Quarto's built-in listing filter took one category at a time, and nothing filtered by status, maker, date or text *(code)*.
+
+## Before {#sec-before}
+
+**Running example:** a reader wants Gold-rated Python tools tagged *Service Planning*. With the change, that is one link: `?section=python&status=Gold&category=Service%20Planning`. It leaves 8 of 39 entries *(observed)*. The tour follows one of them, the `ciw` entry, whose card is rendered with `data-facet-status="Gold"`, `data-facet-origin="general"`, `data-facet-categories="Pathway Analytics|Service Planning"` and `data-listing-date-sort="1763721370000"` *(observed in the rendered page)*.
+
+Before the change, each language section was a separate Quarto listing with `categories: true`. Clicking *Service Planning* in Quarto's margin list filtered every listing on the page to that one category, and a second click replaced the first. The reader then had to scan the Python cards for "Status: Gold". Cards carried only Quarto's own data attributes, so there was nothing else to filter on.
+
+## Concepts used here {#sec-concepts}
+
+::: {.callout-tip title="Quarto listing templates escape the other way round"}
+Custom listing templates look like EJS but follow lodash's rules: `<%- x %>` HTML-escapes `x`, and `<%= x %>` outputs it raw, the reverse of standard EJS. This was confirmed in the template code bundled with Quarto 1.11. See `packages_projects_tools/listing.ejs:15` in @sec-tour-cards.
+:::
+
+::: {.callout-tip title="Quarto page internals the script relies on"}
+The script relies on things Quarto puts on every listing page. `window['quarto-listings']` holds the list.js object for each listing (`resources/scripts/facet-filter.js:36`). `#quarto-margin-sidebar` is the right-hand sidebar (`resources/scripts/facet-filter.js:303`). The Contents links carry `data-scroll-target` (`resources/scripts/facet-filter.js:111`). The `quarto:offset` meta tag gives the path to the site root (`resources/scripts/facet-filter.js:198`). And `search.json` is the site search index. None of these is a documented, stable interface.
+:::
+
+::: {.callout-tip title="Facets"}
+A *facet* is one dimension to filter on, such as status, with several values. The usual rule, used here, is: within a facet any chosen value matches, and across facets every facet must match. Each value shows how many results choosing it would give, given the other choices.
+:::
+
+## Code tour {#sec-tour}
+
+Blocks from files that already existed have a **Before** tab with the matching code at `06fb519` and an **After** tab with the current code. The lines the change touched are tinted: yellow for changed, green for added, red for removed. The two new files have no Before, so their blocks are plain. The change is about 870 lines of source, over the size where everything is toured. All the HTML, template and JavaScript is shown. Of the CSS, only the rules that affect behaviour are shown; the rest is listed in @sec-scope.
+
+### The page loads the filter {#sec-tour-page}
+
+The listing page adds the script and stylesheet, and an empty placeholder for the panel.
+
+::: {.panel-tabset}
+#### Before
+```{.yaml .numberLines startFrom="11" filename="packages_projects_tools/index.qmd:11-16@06fb519"}
+format:
+  html:
+    template-partials:
+      - /resources/partials/small/title-block.html # <1>
+
+listing:
+```
+1. The page only swapped in a smaller title block. No script of its own was loaded.
+
+#### After
+```{.yaml .numberLines startFrom="11" added="15-18" filename="packages_projects_tools/index.qmd:11-20"}
+format:
+  html:
+    template-partials:
+      - /resources/partials/small/title-block.html
+    include-after-body: # <1>
+      - ../resources/scripts/facet-filter.js # <1>
+    css: # <2>
+      - ../resources/themes/facet-filter.css # <2>
+
+listing:
+```
+1. `include-after-body` pastes the file's contents in at the end of the page body. So the file is wrapped in `<script>` tags, the pattern `resources/scripts/language-selector.js` already uses. Placing it after the body means it runs after Quarto has set up its listings (@sec-tour-startup) *(code)*.
+2. The stylesheet is added to this page only, so other pages that share the card template are unaffected.
+:::
+
+::: {.panel-tabset}
+#### Before
+```{.markdown .numberLines startFrom="177" filename="packages_projects_tools/index.qmd:177-179@06fb519"}
+<br>
+
+## <i class="fa-brands fa-python"></i> Python <!-- <1> -->
+```
+1. The first language section followed the introduction directly.
+
+#### After
+```{.markdown .numberLines startFrom="181" added="183-185" filename="packages_projects_tools/index.qmd:181-186"}
+<br>
+
+::: {#atlas-facets} <!-- <1> -->
+::: <!-- <1> -->
+
+## <i class="fa-brands fa-python"></i> Python
+```
+1. An empty div with id `atlas-facets`. Without it, the script does nothing (@sec-tour-startup). On wide screens the panel moves into the sidebar, and this div stays empty. Below 768px it holds the panel (@sec-tour-panel).
+:::
+
+### Cards carry the values to filter on {#sec-tour-cards}
+
+Quarto runs the card template once per entry. The template now works out three values from the entry's front matter and writes them onto the card.
+
+::: {.panel-tabset}
+#### Before
+````{.html .numberLines startFrom="1" changed="5" filename="packages_projects_tools/listing.ejs:1-6@06fb519"}
+```{=html}
+<div class="list grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 350px)); gap: 20px;">
+
+    <% for (const item of items) { %>
+      <div class="custom-grid-card border-2 rounded-3" <%= metadataAttrs(item) %>> <!-- <1> -->
+            <div class="main-card-content">
+````
+1. The card carried only Quarto's attributes from `metadataAttrs`: an index, categories encoded in base64, and sort keys such as `data-listing-date-sort`.
+
+#### After
+````{.html .numberLines startFrom="1" changed="15" added="5-14" filename="packages_projects_tools/listing.ejs:1-16"}
+```{=html}
+<div class="list grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 350px)); gap: 20px;">
+
+    <% for (const item of items) { %>
+      <% <!-- <1> -->
+        // Values read by resources/scripts/facet-filter.js to filter on several things at once
+        const facetStatus = String(item.status || '').replace(/<[^>]*>/g, '').trim(); <!-- <2> -->
+        const facetProjectType = String((item['pub-info'] && item['pub-info']['project-type']) || ''); <!-- <3> -->
+        const facetOrigin = []; <!-- <3> -->
+        if (facetProjectType.includes('fa-hospital')) { facetOrigin.push('nhs'); } <!-- <3> -->
+        if (facetProjectType.includes('fa-user-graduate')) { facetOrigin.push('academic'); } <!-- <3> -->
+        if (facetOrigin.length === 0) { facetOrigin.push('general'); } <!-- <3> -->
+        const facetCategories = (item.categories || []).join('|'); <!-- <4> -->
+      %> <!-- <1> -->
+      <div class="custom-grid-card border-2 rounded-3" <%= metadataAttrs(item) %> data-facet-status="<%- facetStatus %>" data-facet-origin="<%- facetOrigin.join(' ') %>" data-facet-categories="<%- facetCategories %>"> <!-- <5> -->
+            <div class="main-card-content">
+````
+1. A `<% %>` block runs JavaScript while the page is built and outputs nothing. The values are computed here so the card line stays readable.
+2. `status` is stored as HTML, e.g. `<span style="color: #D18B12FF">Gold</span>`. Stripping the tags leaves `Gold`, as on the `ciw` card.
+3. Entries have no "made by" field, so it is read from the icons in `pub-info.project-type`: a hospital means `nhs`, a graduate cap means `academic`, and neither means `general`. `ciw` has no project type, so it gets `general` *(observed)*. An entry with both icons gets `nhs academic`.
+4. Categories are joined with `|`, so a category containing a comma would survive. `ciw` gives `Pathway Analytics|Service Planning`.
+5. The new attributes use `<%- %>`, which escapes in Quarto's templates (@sec-concepts), so a value can't break out of its quotes. `metadataAttrs` must stay `<%= %>` because it outputs whole attributes. The date needs no new attribute: Quarto already writes `data-listing-date-sort` from the entry's `date`.
+:::
+
+### Starting up {#sec-tour-startup}
+
+The script is one function that runs when the page is ready. It puts back anything Quarto's own category filter removed, then reads the cards and sections.
+
+```{.javascript .numberLines startFrom="1" filename="resources/scripts/facet-filter.js:1-26"}
+<script> // <1>
+// Lets readers filter a listing page on several things at once
+// (section, status, who made it, category, date last updated and free text
+// over titles, short and long descriptions and tags),
+// entirely in the browser.
+//
+// It needs:
+//   - an empty <div id="atlas-facets"> in the page body. The panel sits in the
+//     right-hand sidebar on wide screens, and here when Quarto hides the sidebar.
+//   - cards (.custom-grid-card) carrying data-facet-status, data-facet-origin
+//     and data-facet-categories, written by packages_projects_tools/listing.ejs,
+//     and data-listing-date-sort, which Quarto writes from each entry's `date`
+//
+// Within a group, any selected value matches; across groups, all must match.
+// Categories can be switched to "match all". The selection is kept in the URL
+// query string, so a filtered view can be shared as a link.
+(function () { // <2>
+  const ORIGIN_LABELS = { // <3>
+    nhs: 'NHS / public sector', // <3>
+    academic: 'Academic', // <3>
+    general: 'General-purpose' // <3>
+  }; // <3>
+  const STATUS_ORDER = ['Gold', 'Silver', 'Bronze']; // <4>
+  const DAY_MS = 24 * 60 * 60 * 1000; // <5>
+  // Quarto hides its right-hand sidebar below this width (see its bootstrap CSS)
+  const SIDEBAR_MEDIA = '(min-width: 768px)'; // <6>
+```
+1. The `<script>` tag is part of the file because `include-after-body` pastes the file into the page as it is (@sec-tour-page). An editor that treats the file as plain JavaScript or JSX will show false errors.
+2. Everything is wrapped in a function that runs immediately, so none of its names leak into the page's global scope, where other scripts on the page live.
+3. Display labels for the three origin values the template writes (@sec-tour-cards).
+4. The order statuses appear in. Otherwise they would sort alphabetically, putting Bronze first.
+5. Dates are handled as whole days (@sec-tour-dates).
+6. Matches Quarto's own breakpoint: below 768px Quarto hides the right-hand sidebar *(observed in Quarto's CSS)*, so the panel must go elsewhere.
+
+```{.javascript .numberLines startFrom="28" filename="resources/scripts/facet-filter.js:28-47"}
+  function init() { // <1>
+    const host = document.getElementById('atlas-facets'); // <1>
+    if (!host) { return; } // <1>
+
+    // When a reader arrives from an entry page via #category=..., Quarto's own
+    // single-category filter has already taken non-matching cards off the page.
+    // Put them back: this panel takes over category filtering.
+    const arrivingCategory = readQuartoCategoryHash(); // <2>
+    for (const list of Object.values(window['quarto-listings'] || {})) { // <3>
+      if (list && typeof list.filter === 'function') { list.filter(); } // <3>
+    } // <3>
+
+    const cards = Array.from(document.querySelectorAll('.quarto-listing .custom-grid-card')) // <4>
+      .map(readCard); // <4>
+    if (cards.length === 0) { return; } // <4>
+
+    const sections = Array.from(document.querySelectorAll('section.level2')) // <5>
+      .filter(s => s.querySelector('.quarto-listing')) // <5>
+      // Use the heading's first part as the label ("'Meta' Tools - Things to..." -> "'Meta' Tools")
+      .map(s => ({ id: s.id, el: s, label: s.querySelector('h2').textContent.split(' - ')[0].trim() })); // <5>
+```
+1. Without the placeholder from @sec-tour-page, the script stops here and leaves the page untouched.
+2. The category from an entry page's link is read before anything else changes the address (@sec-tour-url).
+3. Quarto's listing script will already have applied `#category=` through list.js. Calling `filter()` with no argument resets that (Quarto's own reset does the same, *code*), so every card is back before this script reads them. The panel replaces Quarto's category filter instead of working alongside it, because a second filter would hide cards the panel can't see or count *(inferred)*.
+4. Each card becomes a plain object (@sec-tour-read-card). A page with no cards has nothing to filter.
+5. Sections are the `##` sections that contain a listing, so Python, R and so on, but not the introduction. The label is the heading text before " - ", which shortens the long "Meta" heading.
+
+```{.javascript .numberLines startFrom="585" filename="resources/scripts/facet-filter.js:585-593"}
+  // Quarto sets up its listings on DOMContentLoaded in the page head, so by the
+  // time this (at the end of the body) runs, they exist
+  if (document.readyState === 'loading') { // <1>
+    document.addEventListener('DOMContentLoaded', init); // <1>
+  } else { // <1>
+    init(); // <1>
+  } // <1>
+})(); // <2>
+</script> // <2>
+```
+1. Quarto's listings are created by a `DOMContentLoaded` listener registered in the page head. This listener is registered later, so it runs after them. The `else` branch covers the script being loaded after that event has already fired.
+2. This line closes and calls the wrapper from annotation 2 of the first block.
+
+### Reading each card {#sec-tour-read-card}
+
+`readCard` turns a card element into a plain object of the values every later stop uses. Two small helpers make text and page addresses comparable.
+
+```{.javascript .numberLines startFrom="148" filename="resources/scripts/facet-filter.js:148-177"}
+  // ---- reading the page ----------------------------------------------------
+
+  function readCard(el) { // <1>
+    const section = el.closest('section.level2'); // <1>
+    const link = el.querySelector('a.title-link'); // <1>
+    const split = (value, sep) => (value || '').split(sep).map(v => v.trim()).filter(Boolean); // <1>
+    const dateMs = Number(el.dataset.listingDateSort); // <5>
+    const categories = split(el.dataset.facetCategories, '|'); // <4>
+    const textOf = selector => Array.from(el.querySelectorAll(selector)).map(e => e.textContent).join(' '); // <6>
+    return { // <2>
+      el: el, // <2>
+      key: link ? link.getAttribute('href') : el.textContent, // <2>
+      // The entry's own page, to find its long description in Quarto's search index
+      page: link ? pagePath(link.href) : null, // <3>
+      section: section ? section.id : null, // <4>
+      status: (el.dataset.facetStatus || '').trim(), // <4>
+      origin: split(el.dataset.facetOrigin, ' '), // <4>
+      categories: categories, // <4>
+      day: Number.isFinite(dateMs) ? Math.floor(dateMs / DAY_MS) : null, // <5>
+      // What free-text search looks in: title, short description and tags,
+      // plus the long description once it has loaded
+      text: normalise([ // <6>
+        link ? link.textContent : '', // <6>
+        textOf('.listing-abstract'), // <6>
+        categories.join(' '), // <6>
+        textOf('.area-button, .category-button') // <6>
+      ].join(' ')), // <6>
+      longText: '' // <7>
+    }; // <7>
+  } // <7>
+```
+1. The card's section is its nearest `##` section, and its title link points at the entry's own page. `split` turns an attribute into a list, dropping empty strings, so a missing attribute gives `[]`.
+2. `key` identifies the entry. An entry listed in two languages has two cards with the same link, and counting distinct keys counts it once (@sec-tour-matching).
+3. The entry page's path, used to find its long description in `search.json` (@sec-tour-search).
+4. The values the filters test. The `ciw` card in the Python section gives `section: 'python'`, `status: 'Gold'`, `origin: ['general']` and `categories: ['Pathway Analytics', 'Service Planning']`.
+5. Quarto's date sort key is in milliseconds. Dividing by a day and rounding down gives a UTC day number: `1763721370000` becomes `20413`, which is 21 Nov 2025. A missing or invalid date becomes `null`.
+6. What search looks in: the title, the short description shown on the card, the categories, and any area or technique tags. It deliberately leaves out the rest of the card, such as the "Code" and "Details" buttons. Including those would make a word like "code" match almost every card.
+7. Empty until `search.json` loads (@sec-tour-search).
+
+```{.javascript .numberLines startFrom="179" filename="resources/scripts/facet-filter.js:179-192"}
+  // Lower case, without accents or curly quotes, so "Hölscher" matches "holscher"
+  // and "it's" matches "it’s"
+  function normalise(text) { // <1>
+    return String(text) // <1>
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '') // <1>
+      .replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"') // <1>
+      .toLowerCase(); // <1>
+  } // <1>
+
+  // A page's path, the same whether a link ends in index.html or / (Quarto
+  // rewrites links on the page to the second; search.json uses the first)
+  function pagePath(url) { // <2>
+    return new URL(url).pathname.replace(/index\.html$/, ''); // <2>
+  } // <2>
+```
+1. `normalize('NFD')` splits an accented letter into the letter plus a combining accent, and the first `replace` deletes the accents, which are the range U+0300 to U+036F. Curly quotes become straight ones. Both the entry text and the query go through this, so they compare like for like.
+2. Quarto rewrites links on the page from `…/ciw/index.html` to `…/ciw/` after load, but `search.json` keeps `index.html`. Before this helper, no long description matched any card *(observed)*. See @sec-useful-elsewhere.
+
+### The filter groups and the starting selection {#sec-tour-groups}
+
+With the cards read, `init` describes each filter group and works out the starting selection from the address.
+
+```{.javascript .numberLines startFrom="49" filename="resources/scripts/facet-filter.js:49-85"}
+    const groups = [ // <1>
+      { // <1>
+        key: 'section', title: 'Section', // <1>
+        options: sections.map(s => ({ value: s.id, label: s.label })), // <1>
+        values: card => card.section ? [card.section] : [] // <1>
+      }, // <1>
+      { // <2>
+        key: 'status', title: 'Status', // <2>
+        options: sortedValues(cards, c => c.status ? [c.status] : [], STATUS_ORDER) // <2>
+          .map(v => ({ value: v, label: v })), // <2>
+        values: card => card.status ? [card.status] : [] // <2>
+      }, // <2>
+      { // <3>
+        key: 'origin', title: 'Made by', // <3>
+        options: Object.keys(ORIGIN_LABELS).map(v => ({ value: v, label: ORIGIN_LABELS[v] })), // <3>
+        values: card => card.origin // <3>
+      }, // <3>
+      { // <4>
+        key: 'category', title: 'Category', canMatchAll: true, // <4>
+        options: sortedValues(cards, c => c.categories).map(v => ({ value: v, label: v })), // <4>
+        values: card => card.categories // <4>
+      } // <4>
+    ]; // <4>
+
+    // The full span of dates, in whole days, for the date range
+    const days = cards.map(c => c.day).filter(d => d !== null); // <5>
+    const dateBounds = days.length > 0 && Math.min(...days) < Math.max(...days) // <5>
+      ? { min: Math.min(...days), max: Math.max(...days) } // <5>
+      : null; // <5>
+
+    const state = readStateFromUrl(groups, dateBounds); // <6>
+    if (arrivingCategory && groups[3].options.some(o => o.value === arrivingCategory)) { // <7>
+      state.selected.category = [arrivingCategory]; // <7>
+    } // <7>
+
+    const ui = buildPanel(groups, dateBounds, state, update); // <8>
+    placePanel(ui.panel, host); // <8>
+```
+1. Each group has a `key` (also its address parameter), a `title`, its `options`, and a `values` function giving a card's values for that group. Matching and counting work the same way for every group through these three (@sec-tour-matching). The section group filters whole sections: a card's value is the section it sits in, not the entry's language. So the R copy of an entry listed in both languages drops out when only Python is chosen *(inferred: this matches how the page is laid out)*.
+2. Status options come from the cards, in Gold, Silver, Bronze order.
+3. "Made by" always offers all three values, even if one has no entries, so the labels stay fixed.
+4. Only Category can be switched to "every chosen value must match" (`canMatchAll`). An entry has one status and one section, so "match all" would mean nothing there.
+5. The date range spans the earliest to the latest entry date. If all entries share one date there is nothing to choose between, so `dateBounds` is `null` and the date control is left out.
+6. The starting selection comes from the address (@sec-tour-url). For the example it is `{section: ['python'], status: ['Gold'], origin: [], category: ['Service Planning']}`, with no search text and no date limits.
+7. A reader arriving from an entry page's category link (`#category=…`) gets that category chosen, if it exists on this page.
+8. The panel is built with `update` as its change handler (@sec-tour-update), then placed (@sec-tour-panel).
+
+```{.javascript .numberLines startFrom="216" filename="resources/scripts/facet-filter.js:216-225"}
+  function sortedValues(cards, getValues, preferredOrder) { // <1>
+    const seen = new Set(); // <1>
+    for (const card of cards) { getValues(card).forEach(v => seen.add(v)); } // <1>
+    const values = Array.from(seen); // <1>
+    if (preferredOrder) { // <2>
+      const rank = v => (preferredOrder.indexOf(v) === -1 ? preferredOrder.length : preferredOrder.indexOf(v)); // <2>
+      return values.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)); // <2>
+    } // <2>
+    return values.sort((a, b) => a.localeCompare(b)); // <3>
+  } // <3>
+```
+1. Collects the distinct values across all cards. Only values present on the page become options.
+2. With a preferred order, listed values come first in that order, and anything unlisted follows alphabetically. A new status would still appear.
+3. Otherwise alphabetical, as for categories.
+
+### Reading and writing the address {#sec-tour-url}
+
+The selection lives in the address so a filtered view can be shared. These functions translate between the address and the state object every other stop uses.
+
+```{.javascript .numberLines startFrom="227" filename="resources/scripts/facet-filter.js:227-237"}
+  // Quarto's entry pages link back with #category=<URI-encoded category>
+  function readQuartoCategoryHash() { // <1>
+    const hash = window.location.hash.slice(1); // <1>
+    for (const part of hash.split('&')) { // <1>
+      const [name, value] = part.split('='); // <1>
+      if (name === 'category' && value) { // <2>
+        try { return decodeURIComponent(decodeURIComponent(value)); } catch (e) { return null; } // <2>
+      } // <2>
+    } // <2>
+    return null; // <3>
+  } // <3>
+```
+1. Entry pages link their category tags back to the listing as `…/index.html#category=Service%20Planning`. That's how Quarto wires category tags to their listing *(code: Quarto's generated `quarto.js`)*.
+2. The value is decoded twice. Decoding an already-decoded ordinary name changes nothing, so the second pass only matters if the browser kept a second layer of encoding *(inferred)*. A name that can't be decoded is ignored rather than breaking the page.
+3. With no category link, nothing is pre-selected.
+
+```{.javascript .numberLines startFrom="537" filename="resources/scripts/facet-filter.js:537-559"}
+  // ---- the URL -------------------------------------------------------------
+
+  function readStateFromUrl(groups, dateBounds) { // <1>
+    const params = new URLSearchParams(window.location.search); // <1>
+    const selected = {}; // <1>
+    for (const group of groups) { // <1>
+      const known = new Set(group.options.map(o => o.value)); // <1>
+      selected[group.key] = params.getAll(group.key).filter(v => known.has(v)); // <1>
+    } // <1>
+    let dateFrom = dateBounds ? isoToDay(params.get('from')) : null; // <2>
+    let dateTo = dateBounds ? isoToDay(params.get('to')) : null; // <2>
+    if (dateFrom !== null && dateFrom <= dateBounds.min) { dateFrom = null; } // <3>
+    if (dateTo !== null && dateTo >= dateBounds.max) { dateTo = null; } // <3>
+    if (dateFrom !== null && dateTo !== null && dateFrom > dateTo) { [dateFrom, dateTo] = [dateTo, dateFrom]; } // <4>
+    return { // <5>
+      selected: selected, // <5>
+      matchAll: params.get('match') === 'all', // <5>
+      // Not 'q': Quarto's site search reads and removes ?q= from the address
+      query: params.get('search') || '', // <6>
+      dateFrom: dateFrom, // <6>
+      dateTo: dateTo // <6>
+    }; // <6>
+  } // <6>
+```
+1. A group can appear several times in the address (`?status=Gold&status=Silver`), so `getAll` is used. Values that don't exist on the page, such as a category since renamed, are dropped, so an old link can't select something with no button.
+2. `from` and `to` are `yyyy-mm-dd` dates, turned into day numbers (@sec-tour-dates).
+3. A limit at or beyond the edge of the data is stored as `null`, meaning no limit. So an old link doesn't hide entries added after it was made.
+4. Swapped dates are put the right way round instead of matching nothing.
+5. The state object that matching, the panel and the address all share. `null` dates mean "no limit".
+6. The search text is in `search`, not the usual `q`. Quarto's site search reads `?q=` and deletes it from the address before this script runs, so the filter never saw it *(observed; code: Quarto's generated `quarto-search.js`)*.
+
+```{.javascript .numberLines startFrom="561" filename="resources/scripts/facet-filter.js:561-583"}
+  function writeStateToUrl(state) { // <1>
+    const url = new URL(window.location.href); // <1>
+    const params = new URLSearchParams(); // <1>
+    if (state.query.trim()) { params.set('search', state.query.trim()); } // <2>
+    for (const [key, values] of Object.entries(state.selected)) { // <2>
+      values.forEach(v => params.append(key, v)); // <2>
+    } // <2>
+    if (state.matchAll) { params.set('match', 'all'); } // <2>
+    if (state.dateFrom !== null) { params.set('from', dayToIso(state.dateFrom)); } // <2>
+    if (state.dateTo !== null) { params.set('to', dayToIso(state.dateTo)); } // <2>
+    url.search = params.toString(); // <3>
+    // Drop Quarto's #category=..., which this panel has taken over
+    if (url.hash.startsWith('#category=')) { url.hash = ''; } // <4>
+    window.history.replaceState(null, '', url.toString()); // <5>
+
+    // Quarto writes the page's full URL, query string included, into the
+    // Contents links when the page loads. Keep them on the current filters.
+    for (const tocLink of document.querySelectorAll('#TOC a[data-scroll-target^="#"]')) { // <6>
+      const target = new URL(url.toString()); // <6>
+      target.hash = tocLink.getAttribute('data-scroll-target'); // <6>
+      tocLink.setAttribute('href', target.toString()); // <6>
+    } // <6>
+  } // <6>
+```
+1. Called after every change (@sec-tour-update).
+2. Only non-empty settings are written, so an unfiltered page has a clean address. For the example the result is `?section=python&status=Gold&category=Service+Planning`.
+3. The whole query string is rebuilt, so any other parameter on the page's address is dropped.
+4. Once the panel has taken over a `#category=` arrival, the fragment is removed. Otherwise reloading would show both.
+5. `replaceState` changes the address without a page load and without a new back-button step for every click.
+6. Quarto writes the full address, with the query string as it was when the page loaded, into the Contents links. After a filter change those links would point at the old filters and reload the page with them, so they are rewritten to the current address.
+
+### Matching a card {#sec-tour-matching}
+
+Matching decides whether one card fits a selection. Counting uses the same function with "trial" selections.
+
+```{.javascript .numberLines startFrom="239" filename="resources/scripts/facet-filter.js:239-259"}
+  // ---- matching ------------------------------------------------------------
+
+  function matches(card, state, groups) { // <1>
+    for (const group of groups) { // <1>
+      const chosen = state.selected[group.key]; // <1>
+      if (chosen.length === 0) { continue; } // <1>
+      const has = group.values(card); // <2>
+      const ok = (group.canMatchAll && state.matchAll) // <2>
+        ? chosen.every(v => has.includes(v)) // <2>
+        : chosen.some(v => has.includes(v)); // <2>
+      if (!ok) { return false; } // <3>
+    } // <3>
+    if (state.dateFrom !== null || state.dateTo !== null) { // <4>
+      if (card.day === null) { return false; } // <4>
+      if (state.dateFrom !== null && card.day < state.dateFrom) { return false; } // <4>
+      if (state.dateTo !== null && card.day > state.dateTo) { return false; } // <4>
+    } // <4>
+    // Every word typed must appear somewhere in the entry's searchable text
+    const words = normalise(state.query).split(/\s+/).filter(Boolean); // <5>
+    return words.every(w => card.text.includes(w) || card.longText.includes(w)); // <5>
+  } // <5>
+```
+1. A group with nothing chosen doesn't filter. For the example, "Made by" is skipped.
+2. Within a group, one chosen value is enough. In "match all" mode for Category, the card needs every chosen one. The `ciw` card passes all three chosen groups: `python`, `Gold`, and *Service Planning* among its categories.
+3. Across groups, every group must match. The first failure stops the check.
+4. A card without a date fails as soon as any date limit is set, since it can't be shown to be in range. With no limits the date isn't checked.
+5. The query is split into words, and each must appear somewhere in the title, short description, tags or long description, as part of a longer word if need be ("sim" finds "simulation"). An empty query gives no words, and `every` on an empty list is `true`.
+
+```{.javascript .numberLines startFrom="261" filename="resources/scripts/facet-filter.js:261-280"}
+  // The selection as it would be if this option were picked on its own
+  // (or added to the others, when the group is matching all)
+  function trialState(state, group, value) { // <1>
+    const selected = Object.assign({}, state.selected); // <1>
+    const addToOthers = group.canMatchAll && state.matchAll; // <2>
+    selected[group.key] = addToOthers // <2>
+      ? Array.from(new Set(state.selected[group.key].concat([value]))) // <2>
+      : [value]; // <2>
+    return Object.assign({}, state, { selected: selected }); // <3>
+  } // <3>
+
+  function isFiltering(state) { // <4>
+    return state.query.trim() !== '' // <4>
+      || state.dateFrom !== null || state.dateTo !== null // <4>
+      || Object.values(state.selected).some(v => v.length > 0); // <4>
+  } // <4>
+
+  function countEntries(cards) { // <5>
+    return new Set(cards.map(c => c.key)).size; // <5>
+  } // <5>
+```
+1. Builds the selection used to count one option. The copy is shallow, but only this group's list is replaced, so the real selection is never changed.
+2. Normally the option replaces this group's choices and the other groups stay. For the example, *Silver* is counted as Python plus Silver plus *Service Planning*, which gives 6 *(observed)*. In "match all" mode the option is added to the chosen categories instead, so its count is what ticking it would give.
+3. Search text, date limits and the match mode carry over unchanged.
+4. "Any filter on?" decides whether empty sections are hidden and whether "Clear all filters" shows.
+5. Counts distinct entries rather than cards, using the key from @sec-tour-read-card, so an entry listed in two sections counts once.
+
+### Updating the page {#sec-tour-update}
+
+`update` runs at start-up and after every change in the panel. It applies the selection to the page and refreshes the panel.
+
+```{.javascript .numberLines startFrom="99" filename="resources/scripts/facet-filter.js:99-124"}
+    function update() { // <1>
+      // Show or hide each card
+      for (const card of cards) { // <1>
+        card.el.classList.toggle('facet-hidden', !matches(card, state, groups)); // <1>
+      } // <1>
+
+      // With any filter on, hide sections left with nothing in them
+      const filtering = isFiltering(state); // <2>
+      for (const section of sections) { // <2>
+        const shown = cards.some(c => c.section === section.id && !c.el.classList.contains('facet-hidden')); // <2>
+        section.el.classList.toggle('facet-hidden', filtering && !shown); // <2>
+        // ...and their entries in the page's Contents
+        for (const tocLink of document.querySelectorAll(`#TOC a[data-scroll-target="#${CSS.escape(section.id)}"]`)) { // <3>
+          const item = tocLink.closest('li') || tocLink; // <3>
+          item.classList.toggle('facet-hidden', filtering && !shown); // <3>
+        } // <3>
+      } // <3>
+
+      // Counts are of distinct entries: an entry in two sections counts once
+      const total = countEntries(cards); // <4>
+      const showing = countEntries(cards.filter(c => !c.el.classList.contains('facet-hidden'))); // <4>
+      ui.summary.textContent = filtering // <5>
+        ? `Showing ${showing} of ${total} entries` // <5>
+        : `Showing all ${total} entries`; // <5>
+      ui.clear.hidden = !filtering; // <6>
+      ui.noMatches.hidden = !(filtering && showing === 0); // <6>
+```
+1. `update` is defined inside `init`, so it shares `cards`, `sections`, `groups`, `state` and `ui` with it. Cards are hidden with a class rather than removed, so they stay in the page and can come back. The `facet-hidden` class is in @sec-tour-css.
+2. A section is hidden only while a filter is on and none of its cards is shown. With no filters, empty sections such as Tableau stay visible as before. For the example, every section except Python is hidden.
+3. The Contents link for a hidden section is hidden too. Links are found by `data-scroll-target`, because Quarto rewrites their `href` into a full address. `CSS.escape` makes a section id safe to use in the selector.
+4. For the example, 39 entries in total and 8 showing *(observed)*.
+5. The summary has `aria-live` (@sec-tour-panel), so screen readers announce the new count.
+6. "Clear all filters" only shows while something is set. The "no matches" message only shows when a filter has left nothing.
+
+```{.javascript .numberLines startFrom="126" filename="resources/scripts/facet-filter.js:126-146"}
+      // How many entries each option would give, alongside the other choices
+      for (const group of groups) { // <1>
+        for (const option of group.options) { // <1>
+          const trial = trialState(state, group, option.value); // <1>
+          const n = countEntries(cards.filter(c => matches(c, trial, groups))); // <1>
+          const button = ui.buttons[group.key][option.value]; // <2>
+          const pressed = state.selected[group.key].includes(option.value); // <2>
+          button.setAttribute('aria-pressed', String(pressed)); // <2>
+          button.querySelector('.facet-count').textContent = n; // <2>
+          button.disabled = !pressed && n === 0; // <2>
+        } // <2>
+        const chosen = state.selected[group.key].length; // <3>
+        ui.chosenCounts[group.key].textContent = chosen > 0 ? `${chosen} chosen` : ''; // <3>
+      } // <3>
+      if (ui.dateRange) { ui.dateRange.sync(); } // <4>
+
+      writeStateToUrl(state); // <5>
+    } // <5>
+
+    update(); // <6>
+  } // <6>
+```
+1. Every option is counted against every card: about options × cards match calls per update. At 1000 synthetic entries a click took 20–130 ms in desktop Chrome, most of it the browser re-laying out cards rather than this loop *(observed)*.
+2. `aria-pressed` makes each button a toggle for assistive technology. An option that would leave nothing is disabled, unless it is already chosen, so it can still be turned off. For the example, *Bronze* shows 0 and is disabled *(observed)*.
+3. The group heading shows how many options are chosen, useful when a group is folded away (@sec-tour-panel).
+4. The date slider and boxes are brought in line with the state (@sec-tour-dates).
+5. The address is updated last, so it always matches what is on screen (@sec-tour-url).
+6. The first call applies the selection from the address straight away, so a shared link opens already filtered.
+
+### Building the panel {#sec-tour-panel}
+
+The panel is built from the groups, wired so every control changes `state` and then calls `update`, and placed according to the screen width.
+
+```{.javascript .numberLines startFrom="299" filename="resources/scripts/facet-filter.js:299-316"}
+  // ---- the panel -----------------------------------------------------------
+
+  // In the right-hand sidebar when Quarto shows it, otherwise above the sections
+  function placePanel(panel, host) { // <1>
+    const sidebar = document.getElementById('quarto-margin-sidebar'); // <1>
+    const wide = window.matchMedia(SIDEBAR_MEDIA); // <1>
+    const place = () => { // <2>
+      if (sidebar && wide.matches) { // <2>
+        sidebar.prepend(panel); // <2>
+        panel.classList.add('facet-panel-sidebar'); // <2>
+      } else { // <2>
+        host.appendChild(panel); // <2>
+        panel.classList.remove('facet-panel-sidebar'); // <2>
+      } // <2>
+    }; // <2>
+    place(); // <3>
+    wide.addEventListener('change', place); // <3>
+  } // <3>
+```
+1. On wide screens the panel goes at the top of Quarto's right-hand sidebar, above Contents. The sidebar was the requested position *(stated)*.
+2. Below 768px Quarto hides the sidebar, so the panel goes into the placeholder above the sections instead. `prepend` and `appendChild` move the same element, so its state and listeners go with it. The `facet-panel-sidebar` class switches on the tighter sidebar styles.
+3. Placed once now, and again whenever the window crosses the breakpoint.
+
+```{.javascript .numberLines startFrom="318" filename="resources/scripts/facet-filter.js:318-336"}
+  function buildPanel(groups, dateBounds, state, onChange) { // <1>
+    const panel = document.createElement('div'); // <1>
+    panel.className = 'facet-panel'; // <1>
+    const buttons = {}; // <1>
+    const chosenCounts = {}; // <1>
+
+    const heading = document.createElement('h2'); // <2>
+    heading.className = 'facet-heading'; // <2>
+    heading.textContent = 'Filter this page'; // <2>
+    panel.appendChild(heading); // <2>
+
+    const search = document.createElement('input'); // <3>
+    search.type = 'search'; // <3>
+    search.className = 'facet-search form-control'; // <3>
+    search.placeholder = 'Search titles, descriptions, tags'; // <3>
+    search.setAttribute('aria-label', 'Search titles, short and long descriptions, and tags'); // <3>
+    search.value = state.query; // <3>
+    search.addEventListener('input', () => { state.query = search.value; onChange(); }); // <3>
+    panel.appendChild(search); // <3>
+```
+1. `onChange` is `update` (@sec-tour-groups). `buttons` and `chosenCounts` record the elements `update` refreshes.
+2. The heading is created by the script, so Quarto doesn't add it to the Contents list.
+3. The search box filters on every keystroke. It starts with any `search` value from the address. `form-control` borrows the site's Bootstrap input style.
+
+```{.javascript .numberLines startFrom="338" filename="resources/scripts/facet-filter.js:338-380"}
+    let dateRange = null; // <1>
+    for (const group of groups) { // <1>
+      // The date range goes before the long list of categories, so it stays in view
+      if (group.key === 'category' && dateBounds) { // <1>
+        const { body } = addGroup(panel, 'Atlas entry last updated'); // <1>
+        dateRange = buildDateRange(body, dateBounds, state, onChange); // <1>
+      } // <1>
+      if (group.options.length === 0) { continue; } // <2>
+      buttons[group.key] = {}; // <2>
+      const { body, chosen } = addGroup(panel, group.title); // <2>
+      chosenCounts[group.key] = chosen; // <2>
+
+      if (group.canMatchAll) { // <3>
+        const label = document.createElement('label'); // <3>
+        label.className = 'facet-match-all'; // <3>
+        const box = document.createElement('input'); // <3>
+        box.type = 'checkbox'; // <3>
+        box.checked = state.matchAll; // <3>
+        box.addEventListener('change', () => { state.matchAll = box.checked; onChange(); }); // <3>
+        label.appendChild(box); // <3>
+        label.appendChild(document.createTextNode(' Entries must have every chosen category')); // <3>
+        body.appendChild(label); // <3>
+      } // <3>
+
+      const row = document.createElement('div'); // <4>
+      row.className = 'facet-options'; // <4>
+      for (const option of group.options) { // <4>
+        const button = document.createElement('button'); // <4>
+        button.type = 'button'; // <4>
+        button.className = 'facet-option'; // <4>
+        button.innerHTML = '<span class="facet-label"></span> <span class="facet-count"></span>'; // <4>
+        button.querySelector('.facet-label').textContent = option.label; // <4>
+        button.addEventListener('click', () => { // <5>
+          const chosenValues = state.selected[group.key]; // <5>
+          const at = chosenValues.indexOf(option.value); // <5>
+          if (at === -1) { chosenValues.push(option.value); } else { chosenValues.splice(at, 1); } // <5>
+          onChange(); // <5>
+        }); // <5>
+        buttons[group.key][option.value] = button; // <6>
+        row.appendChild(button); // <6>
+      } // <6>
+      body.appendChild(row); // <6>
+    } // <6>
+```
+1. The date range is placed just before Category. In the sidebar, the long category list pushed it off screen when it came last *(observed in a screenshot)*. It is titled "Atlas entry last updated" because the date is when the entry last changed, not when the tool did (@sec-decisions).
+2. A group with no options, such as Status on a page without statuses, gets no heading.
+3. The "match all" checkbox exists only for Category.
+4. Each option is a button. The `innerHTML` is a fixed string, and the label is set with `textContent`, so an entry's category name can't inject markup.
+5. A click toggles the value in the group's list, then calls `update`.
+6. Kept so `update` can set each button's count, pressed state and disabled state.
+
+```{.javascript .numberLines startFrom="382" filename="resources/scripts/facet-filter.js:382-412"}
+    const footer = document.createElement('div'); // <1>
+    footer.className = 'facet-footer'; // <1>
+    const summary = document.createElement('span'); // <1>
+    summary.className = 'facet-summary'; // <1>
+    summary.setAttribute('aria-live', 'polite'); // <1>
+    const clear = document.createElement('button'); // <2>
+    clear.type = 'button'; // <2>
+    clear.className = 'facet-clear'; // <2>
+    clear.textContent = 'Clear all filters'; // <2>
+    clear.addEventListener('click', () => { // <2>
+      for (const key of Object.keys(state.selected)) { state.selected[key] = []; } // <2>
+      state.query = ''; // <2>
+      state.matchAll = false; // <2>
+      state.dateFrom = null; // <2>
+      state.dateTo = null; // <2>
+      search.value = ''; // <2>
+      const box = panel.querySelector('.facet-match-all input'); // <2>
+      if (box) { box.checked = false; } // <2>
+      onChange(); // <2>
+    }); // <2>
+    footer.appendChild(summary); // <3>
+    footer.appendChild(clear); // <3>
+    panel.appendChild(footer); // <3>
+
+    const noMatches = document.createElement('p'); // <4>
+    noMatches.className = 'facet-no-matches'; // <4>
+    noMatches.textContent = 'No entries match all of these filters. Try removing one.'; // <4>
+    panel.appendChild(noMatches); // <4>
+
+    return { panel, search, buttons, chosenCounts, dateRange, summary, clear, noMatches }; // <5>
+  } // <5>
+```
+1. The summary line ("Showing 8 of 39 entries"). `aria-live="polite"` makes screen readers announce changes once the reader pauses.
+2. "Clear all filters" resets every part of the state. The search box and checkbox aren't redrawn by `update`, so they are reset here directly. The slider and date boxes are reset by `update` through `sync`.
+3. The footer holds the summary and the clear button.
+4. Shown by `update` only when a filter leaves no entries.
+5. Everything `init` and `update` need to reach later.
+
+```{.javascript .numberLines startFrom="414" filename="resources/scripts/facet-filter.js:414-433"}
+  // A group that can be folded away, so the sidebar doesn't get too long
+  function addGroup(panel, title) { // <1>
+    const details = document.createElement('details'); // <1>
+    details.className = 'facet-group'; // <1>
+    details.open = true; // <1>
+    const summary = document.createElement('summary'); // <2>
+    const name = document.createElement('span'); // <2>
+    name.className = 'facet-group-title'; // <2>
+    name.textContent = title; // <2>
+    const chosen = document.createElement('span'); // <2>
+    chosen.className = 'facet-chosen'; // <2>
+    summary.appendChild(name); // <2>
+    summary.appendChild(chosen); // <2>
+    details.appendChild(summary); // <2>
+    const body = document.createElement('div'); // <3>
+    body.className = 'facet-group-body'; // <3>
+    details.appendChild(body); // <3>
+    panel.appendChild(details); // <3>
+    return { body, chosen }; // <3>
+  } // <3>
+```
+1. Each group is a native `<details>` element, so readers can fold it away with the mouse or keyboard and no script is needed. Groups start open.
+2. The heading shows the group's title and, through the `chosen` span, "2 chosen", so a folded group still shows what is selected.
+3. The caller fills `body` with the controls.
+
+### The date range {#sec-tour-dates}
+
+The date control is a slider with two handles plus two date boxes, all working on whole UTC days.
+
+```{.javascript .numberLines startFrom="282" filename="resources/scripts/facet-filter.js:282-297"}
+  // ---- dates ---------------------------------------------------------------
+
+  // Whole days since 1970, in UTC, to and from the yyyy-mm-dd of date inputs
+  function dayToIso(day) { // <1>
+    return new Date(day * DAY_MS).toISOString().slice(0, 10); // <1>
+  } // <1>
+
+  function isoToDay(iso) { // <2>
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || ''); // <2>
+    return m ? Math.floor(Date.UTC(+m[1], +m[2] - 1, +m[3]) / DAY_MS) : null; // <2>
+  } // <2>
+
+  function formatDay(day) { // <3>
+    return new Date(day * DAY_MS).toLocaleDateString('en-GB', // <3>
+      { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }); // <3>
+  } // <3>
+```
+1. Day 20413 becomes `2025-11-21`. Working in UTC throughout means a reader's time zone can't move a date by one day.
+2. The reverse, for the address and the date boxes. Anything not shaped like `yyyy-mm-dd` gives `null`, which the callers treat as "no limit". Months are counted from 0 in JavaScript's `Date.UTC`, hence `- 1`.
+3. A readable label such as "21 Nov 2025", for the slider's ends and for screen readers.
+
+```{.javascript .numberLines startFrom="435" filename="resources/scripts/facet-filter.js:435-469"}
+  // Two sliders sharing one track, plus date boxes for typing exact dates.
+  // A missing end (null in state) means "no limit at that end".
+  function buildDateRange(body, bounds, state, onChange) { // <1>
+    const wrap = document.createElement('div'); // <1>
+    wrap.className = 'facet-date'; // <1>
+
+    const slider = document.createElement('div'); // <2>
+    slider.className = 'facet-range'; // <2>
+    const track = document.createElement('div'); // <2>
+    track.className = 'facet-range-track'; // <2>
+    const fill = document.createElement('div'); // <2>
+    fill.className = 'facet-range-fill'; // <2>
+    track.appendChild(fill); // <2>
+    slider.appendChild(track); // <2>
+
+    const makeThumb = (label) => { // <3>
+      const input = document.createElement('input'); // <3>
+      input.type = 'range'; // <3>
+      input.min = bounds.min; // <3>
+      input.max = bounds.max; // <3>
+      input.step = 1; // <3>
+      input.setAttribute('aria-label', label); // <3>
+      slider.appendChild(input); // <3>
+      return input; // <3>
+    }; // <3>
+    const fromThumb = makeThumb('Updated on or after'); // <4>
+    const toThumb = makeThumb('Updated on or before'); // <4>
+    wrap.appendChild(slider); // <4>
+
+    const ends = document.createElement('div'); // <5>
+    ends.className = 'facet-range-ends'; // <5>
+    ends.innerHTML = '<span></span><span></span>'; // <5>
+    ends.children[0].textContent = formatDay(bounds.min); // <5>
+    ends.children[1].textContent = formatDay(bounds.max); // <5>
+    wrap.appendChild(ends); // <5>
+```
+1. `bounds` are the earliest and latest day numbers on the page (@sec-tour-groups).
+2. A drawn track, with a coloured fill between the two handles. The inputs themselves draw no track (@sec-tour-css).
+3. Each handle is a native range input whose values are day numbers, one step per day. Native inputs bring keyboard control (arrow keys) and screen-reader support with no extra code.
+4. Each handle has its own label, so assistive technology can tell them apart.
+5. The earliest and latest dates are printed under the ends of the track.
+
+```{.javascript .numberLines startFrom="471" filename="resources/scripts/facet-filter.js:471-503"}
+    const boxes = document.createElement('div'); // <1>
+    boxes.className = 'facet-date-boxes'; // <1>
+    const makeBox = (labelText) => { // <1>
+      const label = document.createElement('label'); // <1>
+      const span = document.createElement('span'); // <1>
+      span.textContent = labelText; // <1>
+      const input = document.createElement('input'); // <1>
+      input.type = 'date'; // <1>
+      input.className = 'form-control form-control-sm'; // <1>
+      input.min = dayToIso(bounds.min); // <1>
+      input.max = dayToIso(bounds.max); // <1>
+      label.appendChild(span); // <1>
+      label.appendChild(input); // <1>
+      boxes.appendChild(label); // <1>
+      return input; // <1>
+    }; // <1>
+    const fromBox = makeBox('From'); // <2>
+    const toBox = makeBox('To'); // <2>
+    wrap.appendChild(boxes); // <2>
+    body.appendChild(wrap); // <2>
+
+    const from = () => (state.dateFrom === null ? bounds.min : state.dateFrom); // <3>
+    const to = () => (state.dateTo === null ? bounds.max : state.dateTo); // <3>
+    // Store an end at the edge of the data as "no limit", so entries
+    // added later aren't cut off by an old shared link
+    const setFrom = (day) => { // <4>
+      const d = Math.min(Math.max(day, bounds.min), to()); // <4>
+      state.dateFrom = d <= bounds.min ? null : d; // <4>
+    }; // <4>
+    const setTo = (day) => { // <5>
+      const d = Math.max(Math.min(day, bounds.max), from()); // <5>
+      state.dateTo = d >= bounds.max ? null : d; // <5>
+    }; // <5>
+```
+1. Native date boxes for typing an exact date. Their `min` and `max` keep the browser's date picker within the data.
+2. The `<label>` wraps the box, so clicking "From" focuses it.
+3. A `null` limit is drawn at the edge of the data.
+4. The start is clamped between the earliest date and the current end, so the handles can't cross. A start at the earliest date is stored as `null`, which writes no `from` to the address (@sec-tour-url).
+5. The same for the end. A link made with the end at the latest date stays open-ended, so it still shows entries added later.
+
+```{.javascript .numberLines startFrom="505" filename="resources/scripts/facet-filter.js:505-535"}
+    fromThumb.addEventListener('input', () => { setFrom(Number(fromThumb.value)); onChange(); }); // <1>
+    toThumb.addEventListener('input', () => { setTo(Number(toThumb.value)); onChange(); }); // <1>
+    fromBox.addEventListener('change', () => { // <2>
+      const day = isoToDay(fromBox.value); // <2>
+      setFrom(day === null ? bounds.min : day); // <2>
+      onChange(); // <2>
+    }); // <2>
+    toBox.addEventListener('change', () => { // <2>
+      const day = isoToDay(toBox.value); // <2>
+      setTo(day === null ? bounds.max : day); // <2>
+      onChange(); // <2>
+    }); // <2>
+
+    function sync() { // <3>
+      const f = from(); // <3>
+      const t = to(); // <3>
+      fromThumb.value = f; // <3>
+      toThumb.value = t; // <3>
+      fromThumb.setAttribute('aria-valuetext', formatDay(f)); // <3>
+      toThumb.setAttribute('aria-valuetext', formatDay(t)); // <3>
+      fromBox.value = dayToIso(f); // <3>
+      toBox.value = dayToIso(t); // <3>
+      const span = bounds.max - bounds.min; // <4>
+      fill.style.left = `${((f - bounds.min) / span) * 100}%`; // <4>
+      fill.style.right = `${((bounds.max - t) / span) * 100}%`; // <4>
+      // When the thumbs meet at the right-hand end, keep "from" on top so it can still be dragged left
+      fromThumb.style.zIndex = f > bounds.min + span / 2 ? 3 : 1; // <5>
+    } // <5>
+
+    return { sync }; // <6>
+  } // <6>
+```
+1. Dragging a handle filters as it moves (`input` fires continuously). The value is a string, hence `Number`.
+2. A date box changes on `change`, once a complete date is entered. Clearing a box removes that limit.
+3. `update` calls `sync` after every change, so the slider, the boxes and the state never disagree. That holds whichever control the reader used, and after "Clear all filters". `aria-valuetext` makes screen readers say "21 Nov 2025" rather than the day number 20413.
+4. The fill runs between the handles, as percentages of the track.
+5. The two inputs overlap exactly. Where they meet, the one on top takes the drag. With both handles at the right-hand end, the "to" handle could only move right, which is already the limit, and they would be stuck. Raising "from" whenever it is in the right half keeps them movable.
+6. Only `sync` is needed outside.
+
+```{.css .numberLines startFrom="97" filename="resources/themes/facet-filter.css:97-126"}
+/* ---- date range: two range inputs laid over one track ---- */
+
+.facet-date { /* <1> */
+  max-width: 28rem; /* <1> */
+} /* <1> */
+
+.facet-range { /* <2> */
+  position: relative; /* <2> */
+  height: 1.75rem; /* <2> */
+  margin: 0 8px; /* half a thumb, so the thumbs don't overhang the panel */ /* <2> */
+} /* <2> */
+
+.facet-range-track { /* <3> */
+  position: absolute; /* <3> */
+  top: 50%; /* <3> */
+  left: 0; /* <3> */
+  right: 0; /* <3> */
+  height: 4px; /* <3> */
+  transform: translateY(-50%); /* <3> */
+  border-radius: 2px; /* <3> */
+  background: var(--bs-border-color, #ccc); /* <3> */
+} /* <3> */
+
+.facet-range-fill { /* <4> */
+  position: absolute; /* <4> */
+  top: 0; /* <4> */
+  bottom: 0; /* <4> */
+  border-radius: 2px; /* <4> */
+  background: #2596be; /* <4> */
+} /* <4> */
+```
+1. Caps the control's width when it sits above the sections. The sidebar styles remove the cap.
+2. The positioning context for the track and both inputs. The 8px side margins are half a handle's width, so a handle at either end stays inside the panel.
+3. The visible track, centred vertically. It uses the theme's border colour, so it suits both light and dark themes.
+4. The fill. `sync` sets its `left` and `right` (@sec-tour-dates). The blue matches the pressed filter buttons.
+
+```{.css .numberLines startFrom="128" filename="resources/themes/facet-filter.css:128-163"}
+.facet-range input[type="range"] { /* <1> */
+  position: absolute; /* <1> */
+  top: 0; /* <1> */
+  left: -8px; /* <1> */
+  width: calc(100% + 16px); /* <1> */
+  height: 100%; /* <1> */
+  margin: 0; /* <1> */
+  background: none; /* <1> */
+  pointer-events: none; /* only the thumbs take clicks, so both can be reached */ /* <1> */
+  -webkit-appearance: none; /* <1> */
+  appearance: none; /* <1> */
+} /* <1> */
+
+.facet-range input[type="range"]::-webkit-slider-runnable-track { /* <2> */
+  height: 4px; /* <2> */
+  background: transparent; /* <2> */
+} /* <2> */
+
+.facet-range input[type="range"]::-moz-range-track { /* <2> */
+  height: 4px; /* <2> */
+  background: transparent; /* <2> */
+} /* <2> */
+
+.facet-range input[type="range"]::-webkit-slider-thumb { /* <3> */
+  -webkit-appearance: none; /* <3> */
+  appearance: none; /* <3> */
+  pointer-events: auto; /* <3> */
+  width: 16px; /* <3> */
+  height: 16px; /* <3> */
+  margin-top: -6px; /* <3> */
+  border-radius: 50%; /* <3> */
+  border: 2px solid #fff; /* <3> */
+  background: #2596be; /* <3> */
+  box-shadow: 0 0 0 1px #2596be; /* <3> */
+  cursor: pointer; /* <3> */
+} /* <3> */
+```
+1. Both inputs are stacked over the track. Each extends 8px past the track at both ends, so a handle's centre lines up with the track's ends and the fill percentages match. `pointer-events: none` makes the inputs ignore the mouse, so the one on top doesn't block the other.
+2. Each input's own track is made invisible, in the separate rules WebKit/Blink and Firefox need, so only the drawn track shows.
+3. The handle turns mouse events back on (`pointer-events: auto`), so only handles are draggable. `margin-top: -6px` centres the 16px handle on the 4px track in WebKit/Blink. Only Chrome was tested (@sec-verification).
+
+```{.css .numberLines startFrom="165" filename="resources/themes/facet-filter.css:165-186"}
+.facet-range input[type="range"]::-moz-range-thumb { /* <1> */
+  pointer-events: auto; /* <1> */
+  width: 12px; /* <1> */
+  height: 12px; /* <1> */
+  border-radius: 50%; /* <1> */
+  border: 2px solid #fff; /* <1> */
+  background: #2596be; /* <1> */
+  box-shadow: 0 0 0 1px #2596be; /* <1> */
+  cursor: pointer; /* <1> */
+} /* <1> */
+
+.facet-range input[type="range"]:focus-visible { /* <2> */
+  outline: none; /* <2> */
+} /* <2> */
+
+.facet-range input[type="range"]:focus-visible::-webkit-slider-thumb { /* <2> */
+  box-shadow: 0 0 0 3px rgba(37, 150, 190, 0.5); /* <2> */
+} /* <2> */
+
+.facet-range input[type="range"]:focus-visible::-moz-range-thumb { /* <2> */
+  box-shadow: 0 0 0 3px rgba(37, 150, 190, 0.5); /* <2> */
+} /* <2> */
+```
+1. The Firefox handle, without the `margin-top`, since Firefox centres the handle on its track itself. It is given 12px rather than 16px, probably to allow for Firefox adding the border to that width. This was never checked in Firefox *(inferred)*.
+2. When a handle has keyboard focus, the input's full-width outline is replaced with a glow around just that handle, so it's clear which handle the arrow keys will move.
+
+### Long descriptions for search {#sec-tour-search}
+
+Search covers each entry's long description, which isn't on this page. It is fetched once, the first time someone uses the search box.
+
+```{.javascript .numberLines startFrom="87" filename="resources/scripts/facet-filter.js:87-97"}
+    // Long descriptions are fetched the first time someone searches
+    // (or straight away, if they arrived from a link that has a search in it)
+    let longTextRequested = false; // <1>
+    const requestLongText = () => { // <1>
+      if (longTextRequested) { return; } // <1>
+      longTextRequested = true; // <1>
+      loadLongDescriptions(cards, update); // <1>
+    }; // <1>
+    ui.search.addEventListener('focus', requestLongText); // <2>
+    ui.search.addEventListener('input', requestLongText); // <2>
+    if (state.query.trim()) { requestLongText(); } // <3>
+```
+1. A flag makes sure the index is fetched at most once per page view.
+2. Focus starts the download before the first keystroke, so it is usually ready by then. Listening for `input` as well covers a value arriving without focus first, such as from autofill *(inferred)*.
+3. A shared link that includes a search needs the long descriptions straight away.
+
+```{.javascript .numberLines startFrom="194" filename="resources/scripts/facet-filter.js:194-214"}
+  // An entry's long description is the body of its own page, which isn't on
+  // this page. Quarto's site search index (search.json) holds the text of every
+  // page, so use that. If it can't be loaded, search still covers the rest.
+  function loadLongDescriptions(cards, onLoaded) { // <1>
+    const offsetMeta = document.querySelector('meta[name="quarto:offset"]'); // <1>
+    const root = new URL(offsetMeta ? offsetMeta.content : './', window.location.href); // <1>
+    fetch(new URL('search.json', root)) // <2>
+      .then(response => (response.ok ? response.json() : [])) // <2>
+      .then(records => { // <3>
+        const textByPage = new Map(); // <3>
+        for (const record of Array.isArray(records) ? records : []) { // <3>
+          const page = pagePath(new URL(String(record.href || '').split('#')[0], root)); // <3>
+          textByPage.set(page, (textByPage.get(page) || '') + ' ' + (record.text || '')); // <3>
+        } // <3>
+        for (const card of cards) { // <4>
+          card.longText = normalise(textByPage.get(card.page) || ''); // <4>
+        } // <4>
+        onLoaded(); // <5>
+      }) // <5>
+      .catch(() => {}); // <6>
+  } // <6>
+```
+1. `quarto:offset` is the relative path from this page to the site root (`../` here), so the script finds `search.json` wherever the site is hosted.
+2. The site's search index, which Quarto already publishes for the navbar search. The build doesn't change. It is about 0.9 MB for the whole site today.
+3. The index has one record per page section (`…/streamlit/index.html#deployment` and so on). The records are combined per page, keyed by the same normalised path as the cards (@sec-tour-read-card).
+4. Each card's long text is stored in normalised form, ready for matching.
+5. `update` runs again, so a search typed while the index was loading now also matches long descriptions. For example, "stlite" appears only in the Streamlit entry's page body *(observed)*.
+6. If the index can't be loaded (a local preview without it, a network error), errors are ignored on purpose and search keeps working on the short fields.
+
+### Styles that hide things {#sec-tour-css}
+
+Three CSS rules affect behaviour rather than appearance.
+
+```{.css .numberLines startFrom="1" filename="resources/themes/facet-filter.css:1-11"}
+/* Styles for resources/scripts/facet-filter.js */
+
+.facet-hidden { /* <1> */
+  display: none !important; /* <1> */
+} /* <1> */
+
+/* The facet panel replaces Quarto's one-category-at-a-time list in the margin */
+.quarto-listing-category-title, /* <2> */
+.quarto-listing-category { /* <2> */
+  display: none !important; /* <2> */
+} /* <2> */
+```
+1. The class `update` puts on cards, sections and Contents entries. `!important` beats the display rules of Quarto's grid and of the cards.
+2. Hides Quarto's own category list on this page, since clicking it would filter behind the panel's back. The listings keep `categories: true`, so Quarto still turns entry pages' category tags into links back to the listing (@sec-tour-url).
+
+```{.css .numberLines startFrom="237" filename="resources/themes/facet-filter.css:237-240"}
+.facet-no-matches[hidden], /* <1> */
+.facet-clear[hidden] { /* <1> */
+  display: none; /* <1> */
+} /* <1> */
+```
+1. `update` shows and hides these two elements with the `hidden` attribute. The browser's built-in rule for `hidden` loses to any `display` set by a stylesheet, so this makes sure it wins here. It is a safeguard, probably redundant with a similar rule in the site's Bootstrap theme *(inferred)*.
+
+### Tests {#sec-tour-tests}
+
+The repository has no tests for this change. The browser checks that were run lived outside it (@sec-verification). Housekeeping: none.
+
+## How the pieces fit together {#sec-fit}
+
+```{mermaid}
+%%| label: fig-flow
+%%| fig-cap: "How the filter gets its data and reacts to the reader"
+flowchart TD
+  Y[Entry front matter: status, project-type, categories, date] --> T[listing.ejs writes data attributes on each card]
+  T --> H[Rendered listing page]
+  H --> Q[Quarto listing script sets up list.js]
+  Q --> F[facet-filter.js: undo Quarto's category filter, read cards and address]
+  F --> P[Panel in sidebar, or above sections on narrow screens]
+  P -->|reader changes a filter| U[update: hide cards and empty sections, recount options, rewrite address]
+  P -->|first use of the search box| S[fetch search.json for long descriptions]
+  S --> U
+```
+
+Everything flows through one `state` object and one `update` function. Every control changes `state` and calls `update`, and `update` redraws the cards, the counts, the date control and the address from `state`. Nothing else changes the page. The script reads only what the template writes plus Quarto's own date attribute. So any source of the same front matter fields (`status`, `pub-info.project-type`, `categories`, `date`), including a GitHub Action writing them from a database, works unchanged.
+
+## Decisions and alternatives {#sec-decisions}
+
+- **Filter in the browser, on the existing listings.** Three static options were considered: custom JavaScript on the current listing pages, Observable JS cells reading a JSON export, and an in-browser database (DuckDB-WASM or sql.js). The first was chosen as the least disruptive *(stated)*. An in-browser database adds several MB per page and only pays off at far larger datasets *(inferred)*.
+- **Values on the cards, not in a separate data file.** The template already had all the fields, so no build step changed *(code)*. The cost is that every entry is always in the HTML (@sec-limitations).
+- **The panel in the sidebar** was requested *(stated)*. The fallback above the sections exists because Quarto hides the sidebar below 768px *(observed in Quarto's CSS)*.
+- **Which date.** The only date entries have is `date`, which the publish workflow sets from each entry's last commit (`resources/update-quarto-date.sh:9`). So the filter is titled "Atlas entry last updated" *(code)*. It isn't when the tool itself was last released, which no entry records.
+- **Plain text search, not natural language.** Rule-based query parsing and in-browser embedding search were offered. Plain word matching over title, short description, tags and long description was chosen for a first version *(stated)*.
+- **Long descriptions from `search.json`**, fetched when first needed, so neither the build nor the page's first load changes *(code)*. No other source was weighed.
+
+## Verification {#sec-verification}
+
+- **Browser checks** *(observed)*: a script loaded 16 filter addresses in headless Chrome against a local render. It compared the visible entries with a set computed independently from the entries' YAML and `search.json`, and checked the panel's position at 1400px and 600px. All 18 cases passed, covering combined filters, "match all", `#category=` arrivals, date ranges, and search (accents, curly quotes, words only in long descriptions). The script is **not in the repository**.
+- **Syntax**: `node --check` on the script without its `<script>` tags passed.
+- **Visual**: screenshots at desktop and phone widths, light theme only.
+- **Scale** *(observed, desktop Chrome)*: with 1000 synthetic entries, start-up took 340–500 ms, a filter click 20–130 ms, and "Clear all filters" 170–270 ms.
+
+**Gaps:** only Chrome was tested, so not Firefox (which uses the `-moz-` rules in @sec-tour-dates) or Safari. Dark mode, keyboard and screen-reader use, and real phones were not tested. Nor were resizing across 768px on a loaded page, a failed `search.json` load, or search started by typing rather than by the address. A full site render wasn't run.
+
+## Limitations and knock-on effects {#sec-limitations}
+
+::: {.callout-warning title="Coupled to Quarto's page internals"}
+The script relies on undocumented Quarto behaviour: the `quarto-listings` objects, `#quarto-margin-sidebar` and its 768px breakpoint, `data-scroll-target` on Contents links, `quarto:offset`, the format of `search.json`, the handling of `?q=`, and the rewriting of `index.html` links. It was built against Quarto 1.11.0. Re-test the page after a Quarto upgrade.
+:::
+
+- **"Made by" depends on icon class names** in `project-type` (@sec-tour-cards). Changing those icons silently moves entries to "General-purpose".
+- **Shared template.** `packages_projects_tools/listing.ejs` is also used by some technique pages, which get the attributes but not the script. That is harmless.
+- **Scale.** Every card is in the HTML, and all card images load at once (37 images, 14 MB today). Around 1000 entries, the page needs lazy-loaded, smaller images, and probably cards drawn from a JSON export, only the matching ones.
+- **Console errors from empty listings** ("The list needs to have at least one item") come from Quarto's list.js and were there before this change.
+
+## Check your understanding {#sec-quiz}
+
+**1. With the example selection, the "Made by" buttons show counts that add up to more than the 8 entries shown. Why?**
+
+::: {.callout-note collapse="true" title="Answer"}
+`trialState` counts each origin as if it alone were chosen, and an entry with both the NHS and academic icons has both values. So it counts under both buttons. See @sec-tour-matching.
+:::
+
+**2. A reader drags the right-hand date handle to the far right, then shares the link. Next week a new entry is added. Is it shown?**
+
+::: {.callout-note collapse="true" title="Answer"}
+Yes. `setTo` stores `null` at the latest date, so no `to` is written to the address and the range stays open-ended. See @sec-tour-dates and @sec-tour-url.
+:::
+
+**3. A reader types "code" in the search box. Does every card with a "Code" button match?**
+
+::: {.callout-note collapse="true" title="Answer"}
+No. Search looks only in the title, short description, tags and long description, not in the card's buttons. Only entries whose text mentions "code" match. See @sec-tour-read-card.
+:::
+
+**4. Where would you change things to add a filter for the entry's programming language as a property of each card, rather than of its section?**
+
+::: {.callout-note collapse="true" title="Answer"}
+The template would write the language onto the card as another `data-facet-…` attribute (@sec-tour-cards). `readCard` would read it (@sec-tour-read-card), and a new entry in the `groups` list would describe the filter (@sec-tour-groups). Matching, counting and the address need no change.
+:::
+
+## Worth remembering {#sec-remember}
+
+- Every control changes `state` and calls `update`, and nothing else changes the page. Keep it that way when adding a control.
+- A new filter field touches three places: the template, `readCard` and the `groups` list.
+- The address parameters are a public interface, because people share links: `section`, `status`, `origin`, `category`, `match`, `from`, `to`, `search`. Never `q`.
+- If the database work goes ahead, keep the front matter fields the template reads, or change the template to map the new ones.
+
+## Useful elsewhere {#sec-useful-elsewhere}
+
+- **Gotcha: Quarto's site search deletes `?q=` from the address** at load, before page scripts run *(observed, Quarto 1.11.0)*. Give a page script's own parameter another name (@sec-tour-url).
+- **Gotcha: Quarto listing templates escape with `<%-`, not `<%=`**, the reverse of standard EJS *(code: Quarto 1.11.0's bundled template code)*. Use `<%-` for values inside attributes (@sec-tour-cards).
+- **Gotcha: Quarto rewrites `…/index.html` links to `…/` after load**, while `search.json` keeps `index.html`. Normalise both before comparing (@sec-tour-read-card) *(observed: no long descriptions matched until then)*.
+- **Pattern: faceted counts from a trial state.** Count each option by re-running the normal match with that option swapped in and every other filter kept (@sec-tour-matching). It costs options × items match calls per update. That was fine at 1000 entries here, but would need indexing at much larger sizes *(observed)*.
+- **Technique: a two-handle slider from two native range inputs.** Stack them on one drawn track, turn mouse events off on the inputs and on for their thumbs, and raise the lower handle when it is past the middle so the two can't get stuck together (@sec-tour-dates). Keyboard and screen-reader support come with the native inputs *(code)*.
+
+## Scope and provenance {#sec-scope}
+
+- **Range**: `06fb519..baf328b`, one commit on `EXPERIMENT-facet-filter-prototype`, which was branched from `main` at `06fb519`. No pull request exists.
+- **Files**: the four in the front matter, all created or edited in this session.
+- **Not toured**: cosmetic CSS in `resources/themes/facet-filter.css`, namely the panel, group, button and footer styles (lines 13-95 and 188-235) and the tighter sidebar variants (lines 242-275). The earlier key-excerpt walkthrough of this change, `kompreni/walkthroughs/2026-12-03-combined-filters-tools-page.qmd`, and its `.gitignore` are documents, not code.
+- **Excluded**: the rendered `docs/` output (gitignored), and the temporary test and benchmark scripts, which were never in the repository.
+- **Snapshot**: `tree=fc462a075cf3c445c19a541504daf048053ebc66`, `head=06fb5190b50d03520a77bca3cf3ba05873742988`.

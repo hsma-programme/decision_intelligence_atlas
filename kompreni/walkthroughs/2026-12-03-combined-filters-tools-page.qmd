@@ -1,0 +1,322 @@
+---
+title: "Filter the Packages, Projects & Tools page on several things at once"
+date: 2026-12-03
+format:
+  html:
+    embed-resources: true
+    toc: true
+    code-annotations: hover
+    include-in-header:
+      text: |
+        <style>
+        div.sourceCode code > span:is(.kompreni-added, .kompreni-removed, .kompreni-changed) { display: inline-block; min-width: 100%; }
+        div.sourceCode code > span.kompreni-added { background: rgba(46,160,67,.18); }
+        div.sourceCode code > span.kompreni-removed { background: rgba(248,81,73,.18); }
+        div.sourceCode code > span.kompreni-changed { background: rgba(214,162,28,.24); }
+        div.sourceCode code > span:is(.kompreni-added, .kompreni-removed, .kompreni-changed)::after { position: absolute; left: 3em; top: 0; width: 1em; text-align: center; font-weight: bold; }
+        div.sourceCode code > span.kompreni-added::after { content: "+"; color: #2ea043; }
+        div.sourceCode code > span.kompreni-removed::after { content: "−"; color: #e5534b; }
+        div.sourceCode code > span.kompreni-changed::after { content: "~"; color: #c69026; }
+        </style>
+        <script>
+        document.addEventListener("DOMContentLoaded", () => {
+          for (const div of document.querySelectorAll("div.sourceCode:is([data-added], [data-removed], [data-changed])")) {
+            const kinds = {};
+            for (const kind of ["added", "removed", "changed"]) {
+              for (const part of (div.dataset[kind] || "").split(",").filter(p => p.trim())) {
+                const [a, b] = part.split("-").map(Number);
+                for (let n = a; n <= (b || a); n++) kinds[n] = kind;
+              }
+            }
+            for (const span of div.querySelectorAll("code > span[id]")) {
+              const kind = kinds[Number(span.id.split("-").pop())];
+              if (kind) span.classList.add("kompreni-" + kind);
+            }
+          }
+        });
+        </script>
+kompreni:
+  schema: 1
+  kind: walkthrough
+  summary: "The Packages, Projects & Tools page gains a filter panel in its sidebar that combines section, status, maker, category, a last-updated date range and free-text search, all in the reader's browser with no server."
+  source: session
+  base: 06fb5190b50d03520a77bca3cf3ba05873742988
+  tip: baf328b67e5ed7fe97ead19ddb89fcd80f5ce9fb
+  dirty: false
+  branch: EXPERIMENT-facet-filter-prototype
+  commits: [baf328b67e5ed7fe97ead19ddb89fcd80f5ce9fb]
+  files: [packages_projects_tools/listing.ejs, packages_projects_tools/index.qmd, resources/scripts/facet-filter.js, resources/themes/facet-filter.css]
+  blobs: {packages_projects_tools/index.qmd: da44e812cfcb456d464b6ded90bab068586c7407, packages_projects_tools/listing.ejs: e490e8c1a7f935d00b99d15073c2b2fdebaf599c, resources/scripts/facet-filter.js: 6068d9563f419ec3fd111e48d6ff6727b83f1486, resources/themes/facet-filter.css: 676a56f834fa3aa585b6e7ea455e0f41269beb94}
+  level: intermediate
+  depth: deep
+  code: key
+  tests: "headless Chrome check script (not in the repo): 18 of 18 cases passed; node --check: syntax OK"
+  lessons:
+    - {kind: gotcha, topic: "Quarto 1.11 site search", summary: "Quarto's site search reads ?q= from the page address and deletes it before other scripts run, so a page script needs its own parameter name."}
+    - {kind: gotcha, topic: "Quarto 1.11 listing templates", summary: "In Quarto's listing templates <%- escapes HTML and <%= outputs it raw, the opposite of standard EJS."}
+    - {kind: gotcha, topic: "Quarto 1.11 links", summary: "Quarto rewrites links ending in index.html to end in / once the page loads, while search.json keeps index.html, so compare page paths only after normalising both."}
+    - {kind: pattern, topic: "faceted search", summary: "Count each filter option by re-running the match with that option swapped in and every other filter kept, which gives live counts and lets empty options be disabled."}
+    - {kind: technique, topic: "testing static sites", summary: "Check browser-side filtering by loading filter URLs in headless Chrome with --dump-dom and comparing the visible items with an expected set computed independently from the source data."}
+  snapshot: {tree: a434b3b8ac7acda00e3c20d64423bc3b6f169438, head: 06fb5190b50d03520a77bca3cf3ba05873742988}
+---
+
+## Overview {#sec-overview}
+
+The Packages, Projects & Tools page lists every entry as a card, grouped by language. Readers could narrow the list to one category at a time and nothing else. This change adds a filter panel that combines several filters at once: section, status (Gold/Silver/Bronze), who made the tool, category, a date range for when the Atlas entry was last updated, and free-text search. The panel sits in the page's right-hand sidebar. It all runs in the reader's browser, so the site stays static and free to host.
+
+::: {.callout-note title="At a glance"}
+- **Scope**: commit `baf328b` on branch `EXPERIMENT-facet-filter-prototype`, on top of `06fb519`.
+- **Main files**: `resources/scripts/facet-filter.js` (new, the filter), `resources/themes/facet-filter.css` (new, its styles), `packages_projects_tools/listing.ejs` (card template), `packages_projects_tools/index.qmd` (the page).
+- **Level**: intermediate. **Depth**: full walkthrough.
+- **After reading** you should be able to trace a filter link through the code, add a new filter field, and know which Quarto behaviours the script depends on.
+:::
+
+## The problem {#sec-problem}
+
+The Atlas is hosted at no cost as a static Quarto site, and the team is considering a database-backed version that still publishes static pages through GitHub Actions *(stated)*. A recurring question was whether readers could apply several filters at once without moving to a server *(stated)*.
+
+On the page as it was, they couldn't. Quarto's built-in listing filter takes one category at a time, and the page offered nothing for status, who made a tool, dates or text *(code)*. A reader looking for "Gold-rated Python tools for service planning" had to filter to one category and then scan the cards by eye.
+
+## Before {#sec-before}
+
+**Running example:** a reader wants Gold-rated Python tools tagged *Service Planning*.
+
+Every language section on the page was a separate Quarto listing with `categories: true`, which adds Quarto's own category list in the margin:
+
+```{.yaml filename="packages_projects_tools/index.qmd:18-26@06fb5190b50d03520a77bca3cf3ba05873742988"}
+  - id: python
+    include:
+      tool-language: "Python"
+    type: grid
+    grid-columns: 2
+    categories: true
+    template: listing.ejs
+    sort: Title
+    page-size: 1000
+```
+
+The reader clicks *Service Planning* in that list. Quarto's listing script filters every listing on the page to entries with that one category. Its margin list put 18 next to *Service Planning* *(observed in the rendered page)*. Clicking a second category replaces the first rather than adding to it. Nothing filters by status, so the reader scrolls the Python section and reads each card's "Status:" line. The cards carried only Quarto's own data attributes (`packages_projects_tools/listing.ejs:5` at `06fb519`), so no script could have filtered on status or maker even if one existed.
+
+## Concepts used here {#sec-concepts}
+
+::: {.callout-tip title="Quarto listing templates escape the other way round"}
+Custom listing templates look like EJS but follow lodash's template rules: `<%- x %>` HTML-escapes `x`, and `<%= x %>` outputs it raw. Standard EJS is the opposite. This was confirmed in the template code bundled with Quarto 1.11. The new data attributes in `packages_projects_tools/listing.ejs:15` use `<%- %>` so that a value containing quotes can't break the attribute. The existing `<%= metadataAttrs(item) %>` must stay raw, because it outputs whole attributes.
+:::
+
+::: {.callout-tip title="Quarto page internals the script relies on"}
+The script uses five things Quarto puts on every listing page: `window['quarto-listings']`, the list.js object for each listing (`resources/scripts/facet-filter.js:36`); the right-hand sidebar `#quarto-margin-sidebar` (`resources/scripts/facet-filter.js:303`); the Contents links, which carry `data-scroll-target` (`resources/scripts/facet-filter.js:111`); the `quarto:offset` meta tag, which gives the path to the site root (`resources/scripts/facet-filter.js:198`); and the site search index `search.json`. None of these is a documented, stable interface, so @sec-limitations treats them as a risk.
+:::
+
+::: {.callout-tip title="Two sliders on one track"}
+The date range is two ordinary `<input type="range">` elements stacked on one drawn track. The inputs themselves ignore the mouse (`pointer-events: none`) and only their thumbs accept it (`pointer-events: auto`), so both handles can be dragged even though the inputs overlap (`resources/themes/facet-filter.css:128-139`, `resources/themes/facet-filter.css:154`). Being native inputs, they work with the keyboard without extra code.
+:::
+
+## What changed {#sec-what-changed}
+
+### Cards carry the values to filter on
+
+The card template now works out three values per entry and writes them as data attributes (`packages_projects_tools/listing.ejs:5-15`):
+
+- `data-facet-status`: the status with its colour `<span>` stripped, e.g. `Gold`.
+- `data-facet-origin`: `nhs`, `academic`, both, or `general`. It is derived from which icons appear in `pub-info.project-type`, since entries have no explicit "made by" field.
+- `data-facet-categories`: the categories joined with `|`.
+
+The date needs no new attribute: Quarto already writes each entry's `date` as `data-listing-date-sort` (milliseconds). The publish workflow sets `date` from each entry's last commit (`resources/update-quarto-date.sh:9`). So the date filter means "when the Atlas entry last changed", not when the tool itself was last released *(code)*.
+
+### The page loads the filter
+
+`packages_projects_tools/index.qmd:15-18` adds the script and stylesheet to this page only. `packages_projects_tools/index.qmd:183` adds an empty `#atlas-facets` div above the first section. On narrow screens the panel goes into that div (@sec-how-it-works-now).
+
+### The filter itself
+
+`resources/scripts/facet-filter.js` is new, a `.js` file wrapped in `<script>` tags like `resources/scripts/language-selector.js`. It builds the panel from what is on the page: sections from the `##` headings, statuses and categories from the cards (`resources/scripts/facet-filter.js:44-71`). It then filters, counts and keeps the selection in the address, as @sec-how-it-works-now traces. It also takes over Quarto's single-category filter. The CSS hides Quarto's category list (`resources/themes/facet-filter.css:8-11`), and a `#category=` link from an entry page becomes a category selection (`resources/scripts/facet-filter.js:80-82`).
+
+### Free-text search
+
+The search box matches each word typed against the title, short description (`pub-info.abstract`, shown on the card), tags and long description (`resources/scripts/facet-filter.js:169-175`). The long description is the body of the entry's own page, which isn't on the listing page. It comes from Quarto's `search.json`, fetched the first time someone uses the box (`resources/scripts/facet-filter.js:87-97`, `resources/scripts/facet-filter.js:197-214`).
+
+Housekeeping: none.
+
+## How it works now {#sec-how-it-works-now}
+
+The running example is now one link: `?section=python&status=Gold&category=Service%20Planning`.
+
+**1. The card template writes the facts.** For each entry, the template computes the values and writes them onto the card:
+
+::: {.panel-tabset}
+#### Before
+```{.html .numberLines startFrom="4" changed="5" filename="packages_projects_tools/listing.ejs:4-5@06fb5190b50d03520a77bca3cf3ba05873742988"}
+    <% for (const item of items) { %>
+      <div class="custom-grid-card border-2 rounded-3" <%= metadataAttrs(item) %>>
+```
+
+#### After
+```{.html .numberLines startFrom="4" changed="15" added="5-14" filename="packages_projects_tools/listing.ejs:4-15"}
+    <% for (const item of items) { %>
+      <%
+        // Values read by resources/scripts/facet-filter.js to filter on several things at once
+        const facetStatus = String(item.status || '').replace(/<[^>]*>/g, '').trim(); <!-- <1> -->
+        const facetProjectType = String((item['pub-info'] && item['pub-info']['project-type']) || '');
+        const facetOrigin = [];
+        if (facetProjectType.includes('fa-hospital')) { facetOrigin.push('nhs'); } <!-- <2> -->
+        if (facetProjectType.includes('fa-user-graduate')) { facetOrigin.push('academic'); } <!-- <2> -->
+        if (facetOrigin.length === 0) { facetOrigin.push('general'); } <!-- <2> -->
+        const facetCategories = (item.categories || []).join('|'); <!-- <3> -->
+      %>
+      <div class="custom-grid-card border-2 rounded-3" <%= metadataAttrs(item) %> data-facet-status="<%- facetStatus %>" data-facet-origin="<%- facetOrigin.join(' ') %>" data-facet-categories="<%- facetCategories %>"> <!-- <4> -->
+```
+1. `status` is stored as HTML, e.g. `<span style="color: #D18B12FF">Gold</span>`. Stripping the tags leaves `Gold`.
+2. "Made by" is read from the hospital and graduate-cap icons in `project-type`. An entry with both gets `nhs academic`, and one with neither is `general`.
+3. Joined with `|` rather than a comma, so a category containing a comma would still survive.
+4. `<%-` escapes the values (see @sec-concepts). Quarto's own attributes stay first and unchanged.
+:::
+
+**2. The script reads the page and the link.** Quarto sets up its listings on `DOMContentLoaded` from a script in the page head. The filter script sits at the end of the body, so it runs afterwards (`resources/scripts/facet-filter.js:585-591`). It reads every card into a plain object (`resources/scripts/facet-filter.js:150-177`). It turns the address into a state object (`resources/scripts/facet-filter.js:539-559`), here `{section: ['python'], status: ['Gold'], category: ['Service Planning']}`, keeping only values that exist on the page.
+
+**3. Every card is tested against the state.**
+
+```{.javascript filename="resources/scripts/facet-filter.js:241-255"}
+  function matches(card, state, groups) {
+    for (const group of groups) {
+      const chosen = state.selected[group.key];
+      if (chosen.length === 0) { continue; } // <1>
+      const has = group.values(card);
+      const ok = (group.canMatchAll && state.matchAll) // <2>
+        ? chosen.every(v => has.includes(v))
+        : chosen.some(v => has.includes(v));
+      if (!ok) { return false; } // <3>
+    }
+    if (state.dateFrom !== null || state.dateTo !== null) {
+      if (card.day === null) { return false; } // <4>
+      if (state.dateFrom !== null && card.day < state.dateFrom) { return false; }
+      if (state.dateTo !== null && card.day > state.dateTo) { return false; }
+    }
+```
+1. A group with nothing chosen doesn't filter at all.
+2. Within a group, any chosen value is enough. Only Category can be switched to "must have every chosen category".
+3. Across groups, every group must match.
+4. With a date limit on, an entry without a date is excluded. `null` at either end means "no limit".
+
+The `ciw` card in the Python section passes. Its section is `python`, its status `Gold`, and its categories are *Pathway Analytics* and *Service Planning*. The text check (`resources/scripts/facet-filter.js:256-258`) passes because the query is empty. `des_rap_mms` appears in both the Python and R sections, as two cards. Its Python card passes, and its R card fails the section test. Counts use the entry's link (`resources/scripts/facet-filter.js:278-280`), so the entry is counted once. The page shows "Showing 8 of 39 entries" *(observed)*. Every section except Python is now empty, so those sections and their Contents links are hidden.
+
+**4. Each option is recounted.** To label each button, the script builds a "trial" state:
+
+```{.javascript filename="resources/scripts/facet-filter.js:263-270"}
+  function trialState(state, group, value) {
+    const selected = Object.assign({}, state.selected); // <1>
+    const addToOthers = group.canMatchAll && state.matchAll;
+    selected[group.key] = addToOthers
+      ? Array.from(new Set(state.selected[group.key].concat([value]))) // <2>
+      : [value]; // <3>
+    return Object.assign({}, state, { selected: selected });
+  }
+```
+1. A shallow copy, so the trial never changes the real selection.
+2. In "match all" mode, the count shows what adding this category to the ones already chosen would give.
+3. Otherwise the option replaces this group's selection, and every other group's choices stay.
+
+With the example selected, *Silver* shows 6 and *Bronze* 0, so *Bronze* is disabled *(observed)*. The three "Made by" counts add up to more than 8, because an entry made by both the NHS and academics counts under each.
+
+**5. The address is rewritten** with `history.replaceState`, which adds no back-button step per click (`resources/scripts/facet-filter.js:561-583`). The parameters are `section`, `status`, `origin`, `category`, `match`, `from`, `to` and `search`. The Contents links are rewritten too, because Quarto writes the full address into them when the page loads.
+
+**Where the panel goes.** `placePanel` (`resources/scripts/facet-filter.js:302-316`) puts the panel at the top of Quarto's right-hand sidebar when the window is at least 768px wide. Below that width, Quarto's CSS hides the sidebar *(observed)*, so the panel moves to `#atlas-facets` above the sections. It moves again whenever the window crosses that width.
+
+## How the pieces fit together {#sec-fit}
+
+```{mermaid}
+%%| label: fig-flow
+%%| fig-cap: "How the filter gets its data and reacts to the reader"
+flowchart TD
+  Y[Entry front matter: status, project-type, categories, date] --> T[listing.ejs writes data attributes on each card]
+  T --> H[Rendered listing page]
+  H --> Q[Quarto listing script sets up list.js]
+  Q --> F[facet-filter.js: undo Quarto's category filter, read cards and address]
+  F --> P[Panel in sidebar, or above sections on narrow screens]
+  P -->|reader changes a filter| U[update: hide cards and empty sections, recount options, rewrite address]
+  P -->|first use of the search box| S[fetch search.json for long descriptions]
+  S --> U
+```
+
+The filter reads only what the template writes, plus Quarto's date attribute. So any source that keeps producing the same front matter fields (`status`, `pub-info.project-type`, `categories`, `date`) works unchanged, including front matter written by a GitHub Action from a database. Quarto's listing script still runs, and the filter resets its category filter (`resources/scripts/facet-filter.js:36-38`) rather than trying to work alongside it. Quarto's category list is hidden by CSS, so readers only see the panel.
+
+## Decisions and alternatives {#sec-decisions}
+
+- **Filter in the browser, on the existing listings.** Three static options were considered: custom JavaScript on the current listing pages, Observable JS cells in Quarto reading a JSON export, and an in-browser database (DuckDB-WASM or sql.js). The first was chosen as the least disruptive *(stated)*. An in-browser database would add several MB per page and only pays off at far larger datasets *(inferred)*.
+- **Values on the card rather than in a separate data file.** The template already had all the fields, so no build step changes *(code)*. The cost is that every entry's HTML is always on the page (see @sec-limitations).
+- **Sections filter whole sections, not each card's language.** An entry in two languages appears as a card in each language section. Filtering cards by language would keep showing the Python copy of an R-and-Python entry when only R is chosen. Treating sections as the unit matches how the page is laid out *(inferred)*.
+- **The panel in the sidebar, with a fallback.** The sidebar was requested *(stated)*. The fallback exists because Quarto hides the sidebar below 768px *(observed in Quarto's CSS)*.
+- **The date range sits above Category.** In the sidebar, the long category list pushed the date range off screen *(observed in a screenshot)*.
+- **Open-ended date ends.** A handle left at either end of the slider is stored as "no limit" (`resources/scripts/facet-filter.js:494-503`). A shared link then doesn't hide entries added after it was made *(code comment)*.
+- **Plain text search, not natural language.** Rule-based query parsing and in-browser embedding search were offered. Plain matching on title, short description, tags and long description was chosen for a first version *(stated)*.
+- **Long descriptions from `search.json`.** Quarto already publishes this index for the site search, so the build doesn't change, and nothing is downloaded until someone searches *(code)*. No other source was weighed.
+- **The address parameter is `search`, not `q`.** Quarto's site search reads `?q=` and deletes it before other scripts run (`quarto-search.js`, which Quarto generates into `docs/site_libs`). The filter never saw it *(observed)*.
+
+## Verification {#sec-verification}
+
+- **Automated browser checks** *(observed)*: a script loaded 16 filter addresses in headless Chrome against a local render, compared the visible entries with a set computed independently from the entries' YAML and `search.json`, and checked the panel's position at 1400px and 600px wide. All 18 cases passed, covering combined filters, "match all", `#category=` arrivals, date ranges, and search (accents, curly quotes, words only in long descriptions). The script is **not in the repository**.
+- **Syntax**: `node --check` on the script without its `<script>` tags passed.
+- **Visual**: screenshots at desktop and phone widths looked right in the light theme.
+- **Scale** *(observed, desktop Chrome)*: with 1000 synthetic entries, the listings plus the filter took 340–500 ms to start, a filter click 20–130 ms, and "Clear all filters" 170–270 ms.
+- A technique page that shares the card template (`techniques/des/index.qmd`) still renders.
+
+**Gaps:** no other browsers were tested (Firefox and Safari draw the slider thumbs through separate CSS rules), and neither was dark mode, keyboard or screen-reader use, or real phones. Not tested either: resizing the window across 768px on a loaded page, the fallback when `search.json` fails to load, and the search being triggered by typing rather than by the address. A full site render wasn't run.
+
+## Limitations and knock-on effects {#sec-limitations}
+
+::: {.callout-warning title="Coupled to Quarto's page internals"}
+The script depends on things Quarto doesn't document as stable: the `quarto-listings` objects, `#quarto-margin-sidebar`, the 768px breakpoint, `data-scroll-target` on Contents links, `quarto:offset`, the format of `search.json`, `?q=` handling, and Quarto rewriting `index.html` links to end in `/` (handled by `pagePath`, `resources/scripts/facet-filter.js:188-192`). It was built against Quarto 1.11.0. Re-test the page after any Quarto upgrade.
+:::
+
+- **"Made by" depends on icon class names** in `project-type` (`packages_projects_tools/listing.ejs:10-11`). Changing those icons silently moves entries to "General-purpose". An explicit field, which a database could provide, would be sturdier.
+- **Shared template.** `packages_projects_tools/listing.ejs` is also used by some technique pages. They get the new attributes but not the script, which is harmless.
+- **Scale.** Every card is in the HTML, and all card images load straight away (37 images, 14 MB today). At around 1000 entries the page needs lazy-loaded, smaller images, and probably cards drawn from a JSON export, only the matching ones.
+- **`search.json` covers the whole site**, so the first search downloads about 0.9 MB now, more as the site grows.
+- **Errors in the console** from empty listings ("The list needs to have at least one item") come from Quarto's list.js and were there before this change.
+
+## Check your understanding {#sec-quiz}
+
+**1. With `?section=python&status=Gold&category=Service%20Planning`, the three "Made by" buttons show counts that add up to more than the 8 entries shown. Why?**
+
+::: {.callout-note collapse="true" title="Answer"}
+An entry's origin is a list, and an entry with both the NHS and academic icons has both values. Each option is counted with `trialState` as if it alone were chosen, so such an entry counts under both. See @sec-how-it-works-now, step 4.
+:::
+
+**2. A link is saved with the date slider's right-hand handle at the far right. A new entry is added the next day. Does the link show it?**
+
+::: {.callout-note collapse="true" title="Answer"}
+Yes. At the right-hand end, `setTo` stores `null` (`resources/scripts/facet-filter.js:500-503`), so no `to` parameter is written and the range is open-ended. See @sec-decisions.
+:::
+
+**3. What happens if someone links to the page with `?q=stlite`?**
+
+::: {.callout-note collapse="true" title="Answer"}
+Quarto's site search removes `q` from the address before the filter reads it. The filter therefore sees no search and shows every entry. The filter's own parameter is `search`. See @sec-decisions.
+:::
+
+**4. Where would you change things to make author names searchable?**
+
+::: {.callout-note collapse="true" title="Answer"}
+Cards don't show authors. The template (`packages_projects_tools/listing.ejs:5-15`) would need to write them onto the card, e.g. as another data attribute, and `readCard` would add it to `text` (`resources/scripts/facet-filter.js:169-174`). See @sec-what-changed.
+:::
+
+## Worth remembering {#sec-remember}
+
+- A new filter field needs two edits: the template writes it onto the card (`packages_projects_tools/listing.ejs:5-15`), and `readCard` and the `groups` list read it (`resources/scripts/facet-filter.js:49-71`).
+- If the database work goes ahead, keep the front matter fields the filter reads (`status`, `pub-info.project-type`, `categories`, `date`), or change the template to map the new ones.
+- The address parameters are the filter's public interface, since people will share links: `section`, `status`, `origin`, `category`, `match`, `from`, `to`, `search`.
+- The rendered `docs/` folder is gitignored. Changes to the page are tested by rendering locally and published by the Action.
+
+## Useful elsewhere {#sec-elsewhere}
+
+- **Gotcha: Quarto's site search deletes `?q=` from the address.** It reads the parameter and removes it with `history.replaceState` at load, before page scripts run *(observed, Quarto 1.11.0)*. Any page script that reads its own query must use another name, as in @sec-decisions.
+- **Gotcha: Quarto listing templates escape with `<%-`, not `<%=`.** They follow lodash's rules, the reverse of standard EJS *(code: Quarto 1.11.0's bundled template code)*. Use `<%-` for values inside attributes. See @sec-concepts.
+- **Gotcha: Quarto rewrites `…/index.html` links to `…/` at runtime**, while `search.json` keeps `index.html`. Comparing the two failed until both were normalised (`resources/scripts/facet-filter.js:188-192`) *(observed: no long descriptions matched)*.
+- **Pattern: faceted counts from a trial state.** Count each option by re-running the normal match with that option swapped in and every other filter kept (@sec-how-it-works-now, step 4). It costs options × items match calls per update. That took about 20 ms at 1000 entries here, but would need indexing at much larger sizes *(observed)*.
+- **Technique: test static-site filtering with `--dump-dom`.** Load each filter address in headless Chrome with `--dump-dom`, read which items have no hidden ancestor, and compare them with a set computed separately from the source data. This needs no test framework, and it caught two bugs here (the `?q=` clash and the `index.html` mismatch) *(observed)*.
+
+## Scope and provenance {#sec-scope}
+
+- **Range**: `06fb519..baf328b`, one commit on `EXPERIMENT-facet-filter-prototype`, which was branched from `main` at `06fb519`. No pull request exists.
+- **Files**: the four in the front matter, all created or edited in this session. No other changes were present.
+- **Excluded**: the rendered `docs/` output (gitignored), and the temporary test and benchmark scripts, which were never in the repository.
+- **Snapshot**: `tree=a434b3b8ac7acda00e3c20d64423bc3b6f169438`, `head=06fb5190b50d03520a77bca3cf3ba05873742988`.
